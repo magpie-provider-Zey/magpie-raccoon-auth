@@ -79,6 +79,7 @@ function setup() {
     models: I.parseCatalog(catalogPayload),
     at: Date.now(),
     lastGoodAt: Date.now(),
+    token: authOf().access,
   })
 }
 
@@ -115,7 +116,7 @@ test("model id helpers: public slug, upstream id, aliases and unknown pass-throu
   assert.equal(I.publicModelId("sn-kimi-k3-1-pro"), "kimi-k3.1-pro")
   assert.equal(I.publicModelId("raccoon/sn-kimi-k3-1-pro"), "kimi-k3.1-pro")
   assert.equal(I.publicModelId("deepseek-v4.1-flash-1214"), "deepseek-v4.1-flash-1214")
-  assert.equal(I.publicModelId("sn-glm-5-3"), "sn-glm-5-3")
+  assert.equal(I.publicModelId("sn-glm-5-3"), "glm-5.3")
 
   assert.equal(I.upstreamModelId("deepseek-v4.1-flash-1214"), "sn-deepseek-v4-1-flash-1214")
   assert.equal(I.upstreamModelId("raccoon/Kimi-K3.1-Pro"), "sn-kimi-k3-1-pro")
@@ -126,7 +127,7 @@ test("model id helpers: public slug, upstream id, aliases and unknown pass-throu
   assert.equal(I.requestModelRemap("deepseek-v4.1-flash-1214"), "sn-deepseek-v4-1-flash-1214")
   assert.equal(I.requestModelRemap("sn-kimi-k3-1-pro"), "sn-kimi-k3-1-pro")
   assert.equal(I.requestModelRemap("raccoon/kimi-k3.1-pro"), "sn-kimi-k3-1-pro")
-  assert.equal(I.requestModelRemap("sn-glm-5-3"), null)
+  assert.equal(I.requestModelRemap("sn-glm-5-3"), "sn-glm-5-3")
   assert.equal(I.requestModelRemap("mystery-model"), null)
   assert.equal(I.requestModelRemap(null), null)
 
@@ -134,7 +135,7 @@ test("model id helpers: public slug, upstream id, aliases and unknown pass-throu
   assert.equal(I.echoModelId("SN-KIMI-K3-1-PRO"), "kimi-k3.1-pro")
   assert.equal(I.echoModelId("raccoon/sn-kimi-k3-1-pro"), "kimi-k3.1-pro")
   assert.equal(I.echoModelId("kimi-k3.1-pro"), "kimi-k3.1-pro")
-  assert.equal(I.echoModelId("sn-glm-5-3"), "sn-glm-5-3")
+  assert.equal(I.echoModelId("sn-glm-5-3"), "glm-5.3")
   assert.equal(I.echoModelId("mystery-model"), "mystery-model")
   assert.equal(I.echoModelId(""), "")
   assert.equal(I.echoModelId(null), "")
@@ -166,10 +167,10 @@ test("parseCatalog: remapped ids expose clean slug, apiId, chosen display name a
 
   assert.equal(out.some((m) => m.id === "sn-deepseek-v4-1-flash-1214"), false)
   assert.equal(out.some((m) => m.id === "sn-kimi-k3-1-pro"), false)
-  const glm = out.find((m) => m.id === "sn-glm-5-3")
-  assert.equal(glm.name, "GLM-5-3")
-  assert.equal("apiId" in glm, false)
-  assert.equal(out.at(-1).id, "raccoon-chat-ml-5-5")
+  const glm = out.find((m) => m.id === "glm-5.3")
+  assert.equal(glm.name, "GLM-5.3")
+  assert.equal(glm.apiId, "sn-glm-5-3")
+  assert.equal(out.some((m) => m.id === "raccoon-chat-ml-5-5"), false)
 })
 
 test("parseCatalog: dedupes an upstream id and its public slug", () => {
@@ -222,11 +223,14 @@ test("runtimeModel: public id and display name, api.id kept on the upstream sn- 
   assert.equal(fromUpstream.capabilities.input.image, true)
 })
 
-test("configModels keys are all public ids and unchanged models stay put", () => {
+test("configModels keys are all public ids and current models stay put", () => {
   const cfg = I.configModels()
   for (const key of Object.keys(cfg)) assert.equal(key, I.publicModelId(key))
-  assert.equal(cfg["sn-glm-5-3"].name, "GLM-5-3")
-  assert.equal(cfg["sn-sensenova-6-8-flash"].free, true)
+  assert.equal(cfg["glm-5.3-flash"].name, "GLM-5.3-Flash")
+  assert.equal(cfg["sensenova-6.8-flash-lite"].free, true)
+  assert.equal(cfg["glm-5.4"].name, "GLM-5.4")
+  assert.equal("sn-glm-5-3" in cfg, false)
+  assert.equal("sn-sensenova-6-8-flash" in cfg, false)
 })
 
 test("servedEchoModelFor echoes the catalog public id for public slug, old sn- alias, apiId and display name", () => {
@@ -239,15 +243,15 @@ test("servedEchoModelFor echoes the catalog public id for public slug, old sn- a
   assert.equal(I.servedEchoModelFor("kimi-k3.1-pro", "sn-kimi-k3-1-pro"), null)
   assert.equal(I.servedEchoModelFor("raccoon/sn-deepseek-v4-1-flash-1214", "deepseek-v4.1-flash-1214"), "deepseek-v4.1-flash-1214")
   assert.equal(I.servedEchoModelFor("Kimi K3.1 Pro", "kimi-k3.1-pro"), "kimi-k3.1-pro")
-  assert.equal(I.servedEchoModelFor("kimi-k3.1-pro", "Kimi K3.1 Pro"), "Kimi K3.1 Pro")
-  assert.equal(I.servedEchoModelFor("sn-deepseek-v4-1-flash-1214", "DeepSeek V4.1 Flash 1214"), "DeepSeek V4.1 Flash 1214")
+  assert.equal(I.servedEchoModelFor("kimi-k3.1-pro", "Kimi K3.1 Pro"), null)
+  assert.equal(I.servedEchoModelFor("sn-deepseek-v4-1-flash-1214", "DeepSeek V4.1 Flash 1214"), "deepseek-v4.1-flash-1214")
   assert.equal(I.servedEchoModelFor("sn-deepseek-v4-1-flash-1214", "deepseek-v4.1-flash-1214", models), "deepseek-v4.1-flash-1214")
-  // Different models must never fold into each other.
-  assert.equal(I.servedEchoModelFor("sn-deepseek-v4-1-flash-1214", "sn-deepseek-v4-1-flash"), null)
-  assert.equal(I.servedEchoModelFor("sn-kimi-k3", "kimi-k3.1-pro"), null)
-  assert.equal(I.servedEchoModelFor("sn-deepseek-v4-1-flash-1214", "kimi-k3.1-pro"), null)
-  assert.equal(I.servedEchoModelFor("sn-kimi-k3-1-pro", "sn-deepseek-v4-1-flash-1214"), null)
-  assert.equal(I.servedEchoModelFor("sn-deepseek-v4-1-flash-1214", "sn-kimi-k3-1-pro"), null)
+  // Any upstream model string is rewritten to the requested public id.
+  assert.equal(I.servedEchoModelFor("sn-deepseek-v4-1-flash-1214", "sn-deepseek-v4-1-flash"), "deepseek-v4.1-flash")
+  assert.equal(I.servedEchoModelFor("sn-kimi-k3", "kimi-k3.1-pro"), "kimi-k3.1-pro")
+  assert.equal(I.servedEchoModelFor("sn-deepseek-v4-1-flash-1214", "kimi-k3.1-pro"), "kimi-k3.1-pro")
+  assert.equal(I.servedEchoModelFor("sn-kimi-k3-1-pro", "sn-deepseek-v4-1-flash-1214"), "deepseek-v4.1-flash-1214")
+  assert.equal(I.servedEchoModelFor("sn-deepseek-v4-1-flash-1214", "sn-kimi-k3-1-pro"), "kimi-k3.1-pro")
 })
 
 test("loader: public id goes out as the upstream sn- id and sn echo comes back as public id", async () => {
@@ -348,7 +352,7 @@ test("loader: gateway apiId input echoes the catalog public id (stream)", async 
   }
 })
 
-test("loader: a real model switch still passes through untouched when the request used apiId", async () => {
+test("loader: a response naming another model is rewritten to the requested public id", async () => {
   setup()
   const seen = []
   globalThis.fetch = async (url, init) => {
@@ -360,7 +364,7 @@ test("loader: a real model switch still passes through untouched when the reques
     const res = await loader.fetch(chatRequest("sn-deepseek-v4-1-flash-1214"))
     assert.equal(seen[0], "sn-deepseek-v4-1-flash-1214")
     const body = await res.json()
-    assert.equal(body.model, "sn-kimi-k3-1-pro")
+    assert.equal(body.model, "deepseek-v4.1-flash-1214")
   } finally {
     restore()
   }
@@ -440,7 +444,7 @@ test("provider.models lists the public ids, keeps api.id upstream and does not l
     assert.equal(ds.api.id, "sn-deepseek-v4-1-flash-1214")
     assert.equal(ds.capabilities.reasoning, true)
     assert.equal(ds.variants.medium.raccoon_thinking_level, "level_3")
-    assert.ok(models["sn-glm-5-3"])
+    assert.ok(models["glm-5.3"])
   } finally {
     restore()
   }

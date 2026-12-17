@@ -7,7 +7,7 @@ const BASE = "https://llm.test/api/web/llm/v2"
 const originalBase = process.env.RACCOON_LLM_BASE_URL
 const originalFetch = globalThis.fetch
 
-const payload = (id = "sn-glm-5-3", name = "GLM-5-3") => ({
+const payload = (id = "sn-test-model", name = "Test-Model") => ({
   data: { categories: [{ models: [{ name: id, display_name: name, context_window: 1000, max_tokens: 100 }] }] },
 })
 
@@ -47,7 +47,7 @@ test("fetchLiveModels: concurrent calls share one request (single-flight) and TT
     assert.equal(a, b)
     assert.equal(calls, 1)
     assert.equal(authHeader, "Bearer tok-123")
-    assert.equal(a.some((m) => m.id === "sn-glm-5-3"), true)
+    assert.equal(a.some((m) => m.id === "sn-test-model"), true)
     const c = await I.fetchLiveModels("tok-123")
     assert.equal(c, a)
     assert.equal(calls, 1)
@@ -77,7 +77,7 @@ test("fetchLiveModels: TTL-expired upstream failure returns last-good marked sta
     assert.equal(calls, 2)
     assert.equal(I.isStaleCatalog(stale), true)
     assert.equal(stale.stale, true)
-    assert.equal(stale.some((m) => m.id === "sn-glm-5-3"), true)
+    assert.equal(stale.some((m) => m.id === "sn-test-model"), true)
     assert.equal(I.catalogState().stale, true)
     assert.equal(I.catalogState().lastError, "HTTP 503")
 
@@ -120,6 +120,7 @@ test("fetchLiveModels: last-good from another origin is never served", async () 
     models: [{ id: "old-model", name: "old" }],
     at: 0,
     lastGoodAt: 1,
+    token: "t",
   })
   globalThis.fetch = async () => new Response("bad", { status: 502 })
   try {
@@ -140,10 +141,9 @@ test("fetchLiveModels: empty catalog and invalid payload are failures, not cache
     return new Response("not json", { status: 200 })
   }
   try {
-    const empty = await I.fetchLiveModels("t")
+    await assert.rejects(() => I.fetchLiveModels("t"), /empty catalog/)
     assert.equal(calls, 1)
-    assert.equal(empty.length, 1)
-    assert.equal(empty[0].id, "raccoon-chat-ml-5-5")
+    assert.equal(I.catalogState().models, null)
     I.resetCatalogState()
     await assert.rejects(() => I.fetchLiveModels("t2"), SyntaxError)
     assert.equal(calls, 2)
@@ -197,14 +197,15 @@ test("provider.models falls back to last-good stale catalog when auth fails, els
     models: I.parseCatalog(payload()),
     at: Date.now(),
     lastGoodAt: Date.now(),
+    token: "tok",
   })
   try {
     const plugin = await RaccoonAuthPlugin({ client: {} })
     const provider = { id: "raccoon", models: { fallback: { id: "fallback" } } }
     const expiredAuth = { type: "oauth", access: "tok", refresh: "", expires: 1 }
     const stale = await plugin.provider.models(provider, { auth: expiredAuth })
-    assert.equal(stale["sn-glm-5-3"].stale, true)
-    assert.equal(stale["sn-glm-5-3"].name, "GLM-5-3")
+    assert.equal(stale["sn-test-model"].stale, true)
+    assert.equal(stale["sn-test-model"].name, "Test-Model")
 
     I.resetCatalogState()
     const fell = await plugin.provider.models(provider, { auth: expiredAuth })
@@ -227,12 +228,33 @@ test("provider.models marks stale last-good runtime models with stale: true", as
     const provider = { id: "raccoon", models: {} }
     const auth = { type: "oauth", access: "tok", expires: Date.now() + 3600_000 }
     const live = await plugin.provider.models(provider, { auth })
-    assert.equal(live["sn-glm-5-3"].stale, undefined)
+    assert.equal(live["sn-test-model"].stale, undefined)
     I.catalogState().at = 0
     mode = "fail"
     const stale = await plugin.provider.models(provider, { auth })
-    assert.equal(stale["sn-glm-5-3"].stale, true)
-    assert.equal(stale["sn-glm-5-3"].name, "GLM-5-3")
+    assert.equal(stale["sn-test-model"].stale, true)
+    assert.equal(stale["sn-test-model"].name, "Test-Model")
+  } finally {
+    restore()
+  }
+})
+
+test("fetchLiveModels: last-good is isolated per account, never shared across accounts by origin", async () => {
+  setup()
+  let mode = "ok"
+  globalThis.fetch = async (url, init) => {
+    const auth = String(init?.headers?.Authorization ?? init?.headers?.authorization ?? "")
+    if (mode === "fail-pro" && auth.includes("tok-pro")) return new Response("down", { status: 503 })
+    return new Response(JSON.stringify(payload()), { status: 200 })
+  }
+  try {
+    const free = await I.fetchLiveModels("tok-free")
+    assert.equal(free.some((m) => m.id === "sn-test-model"), true)
+    mode = "fail-pro"
+    await assert.rejects(() => I.fetchLiveModels("tok-pro"), /HTTP 503/)
+    assert.equal(I.catalogState().models, null)
+    const freeAgain = await I.fetchLiveModels("tok-free")
+    assert.equal(freeAgain.some((m) => m.id === "sn-test-model"), true)
   } finally {
     restore()
   }

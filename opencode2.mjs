@@ -196,6 +196,13 @@ export function modelOf(providerID, provider, key, m) {
       return nonEmpty(rest) ? { id, settings: rest } : { id }
     })
   const status = ["alpha", "beta", "deprecated", "active"].includes(m.status) ? m.status : "active"
+  // Only write limits the model actually has: no guessed 128000 / 8192.
+  const limit = {}
+  const limitContext = int(m.limit?.context, 0)
+  const limitOutput = int(m.limit?.output, 0)
+  if (limitContext > 0) limit.context = limitContext
+  if (limitOutput > 0) limit.output = limitOutput
+  if (m.limit?.input) limit.input = int(m.limit.input)
   const out = {
     id: key,
     modelID: String(m.api?.id ?? m.id ?? key),
@@ -212,9 +219,8 @@ export function modelOf(providerID, provider, key, m) {
     cost: [{ input: money(c.input), output: money(c.output), cache: { read: money(cache.read ?? c.cache_read), write: money(cache.write ?? c.cache_write) } }],
     status,
     enabled: true,
-    limit: { context: int(m.limit?.context, 128000) || 128000, output: int(m.limit?.output, 8192) || 8192 },
   }
-  if (m.limit?.input) out.limit.input = int(m.limit.input)
+  if (Object.keys(limit).length) out.limit = limit
   if (npm && npm !== provider.npm) out.package = packageOf(npm)
   if (nonEmpty(settings)) out.settings = settings
   const headers = strings(m.headers)

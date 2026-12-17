@@ -1,5 +1,24 @@
 # CHANGELOG
 
+## 0.1.34-local.20261218-r8 — 2026-12-18 第二轮复核修复
+
+- 权限与套餐：`permissionDenied` 数组遇显式拒绝词（`denied` / `forbidden` / `none` 等）无论账号是否已知都过滤，不再交给 `planAllows` 后按“未知词”放行；`permission` 的 `free` / `all` / `public` 等放行词不再误判为拒绝。`planAllows` 对已知账号只拒绝明确拒绝词与无法满足的付费档词，词表外方案值（如 Free 账号的 `plan: "standard"`）保留；`permission: ["pro"]` 对未知 / 免费账号保守过滤。
+- 账号隔离：`catalogCache` / `catalogFlights` / `warmCatalog` 退避改为按账号哈希身份（JWT uid，缺失时 token 哈希）隔离，不按 origin 在账号间共享，缓存与日志不含明文凭据；`provider.models` 的 last-good 兜底与 loader 思考档位读取各自账号的目录；补 free/pro 顺序、并发与 last-good 隔离测试。
+- 配置迁移：`config` 钩子 fixed 分支删除固定条目没有的旧 `limit`（如 `sn-glm-5-4` 的 200000 / 64000）与旧 `tag`，与文档一致。
+- tag：`modelTagOf` 先剥离旧上下文 tag（含冗余 `1M`），合并后仍 ≤16 字；超长截断按完整 code point，不产生孤立代理对并尽量保留原 tag。
+- 回显：`rewriteSseModel` 对缺失 / 纯文本 content-type 按请求 stream 标志与缓冲后的实际 body（JSON/SSE 嗅探）分类，并在响应头写入与实际 body 一致的 `application/json` / `text/event-stream`；补缺失 content-type 的 JSON / SSE 回显测试。
+- 兜底与文档：`FALLBACK_MODELS` / README 对齐 2026-12-15 实机快照（`sn-sensenova-6-8-flash-lite` 262,144 / 65,536、tag `262K`；`sn-glm-5-3-flash` `image: true`），未联网复测；同步测试与 CHANGELOG。
+- 测试：新增 / 扩充用例，`node --test` 130 → 135 项全过；`node scripts/check.mjs` 输出 `CHECK_OK`。
+
+## 0.1.34-local.20261217-r7 — 2026-12-17 上下文 1M/K tag、账号可用过滤、全目录公开 id 与回显统一
+
+- 上下文与 tag：`limit.context` 对真实 `>= 1,000,000` 统一写 `1,000,000`（前端显示 `1M`）；`< 1,000,000` 保留真实值并写模型 `tag` `Math.round(context/1000)+"K"`（180K / 256K / 259K / 400K 等），已有 tag 合并为 `上下文 · 原tag` 且 ≤16 字。`parseCatalog` / `runtimeModel` / `configModels` 共用 `limitContextOf` / `modelTagOf` / `modelLimitOf`；移除 200,000 / 64,000 缺失默认值，缺值时不写 `limit`；`opencode2.mjs` 的 `modelOf` 移除 128000 / 8192 猜测。
+- 账号可用性：`parseCatalog` 不再无条件追加 `raccoon-chat-ml-5-5`；无 token 不再请求匿名 `model_catalog`；读取 `visible` / `hidden` / `available` / `permission` / `status` / `plan` / `pro_only` 等字段过滤，需要账号套餐时读取 `entitlement_info` 的 `pro_enable` / `active_plan.type` / `plan_type`；过滤结果为空回退完整目录。
+- 兜底与配置：`FALLBACK_MODELS` 刷新为当前 13 个模型，移除 `raccoon-8c4485` / `sn-kimi-k3` / `sn-deepseek-v4-1-flash` / `sn-glm-5-3` / `sn-sensenova-6-8-flash`；`sn-glm-5-4` 不猜 limit；`config` 钩子把旧 raw id 键迁移为公开 id、用新元数据覆盖旧 limit/tag、移除已下线模型键。
+- 公开 id 与回显：`MODEL_PUBLIC_IDS` / `MODEL_PUBLIC_NAMES` 扩展到全部目录模型（含旧 id `sn-glm-5-3`、`sn-sensenova-6-8-flash` 的公开 slug）；显示名包含公开 id 字母数字，上游 raw id 仍保留在 `apiId`；`servedEchoModelFor` 对 JSON / SSE 响应一律改写为请求的公开模型 id，含 `-p`、大小写、显示名与旧别名归一，不泄漏 raw id；`rewriteSseModel` 兼容缺失 content-type 的 JSON 与流式响应。
+- 测试：新增 `tests/model-limits-availability.test.mjs`（12 项）；更新 `tests/models-thinking.test.mjs`、`tests/model-ids.test.mjs`、`tests/echo-sse.test.mjs`、`tests/catalog-resilience.test.mjs`、`tests/loader-reliability.test.mjs`；`node --test` 118 → 130 项全过；`scripts/check.mjs` 增加 1M 归一 / tag / 模型元数据检查与标记；README / NOTICE 同步。
+- 验证：离线 mock 与单元测试通过；未在 Magpie 桌面前端目检，未向真实上游请求；不修改 magpie 配置 / 凭据 / 其他插件，不 commit/push。
+
 ## 0.1.34-local.20261217-r6 — 2026-12-17 响应 model 回显归一为目录公开 id
 
 - 根因：magpie 传给插件 loader 的 `body.model` 是 `api.id`（上游真实 id，如 `sn-deepseek-v4-1-flash-1214` / `sn-kimi-k3-1-pro`）；loader 把原始 `requestedModel` 交给 `rewriteSseModel`，上游回显同值时 `servedEchoModelFor` 返回 null，响应 `model` 与 `usage.jsonl` 的 `served` 保留原始上游 id。

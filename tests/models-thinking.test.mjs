@@ -56,9 +56,9 @@ test("parseCatalog: categories, tags, limits, rates and thinking levels", () => 
       ],
     },
   })
-  assert.equal(out.length, 3)
-  const glm = out.find((m) => m.id === "sn-glm-5-3")
-  assert.equal(glm.name, "GLM-5-3")
+  assert.equal(out.length, 2)
+  const glm = out.find((m) => m.id === "glm-5.3")
+  assert.equal(glm.name, "GLM-5.3")
   assert.equal(glm.context, 1000000)
   assert.equal(glm.output, 99999)
   assert.equal(glm.images, true)
@@ -79,11 +79,10 @@ test("parseCatalog: categories, tags, limits, rates and thinking levels", () => 
   assert.equal(nt.free, true)
   assert.equal(nt.reasoning, false)
   assert.equal(nt.thinking, undefined)
-
-  assert.equal(out.at(-1).id, "raccoon-chat-ml-5-5")
+  assert.equal(nt.tag, "128K")
 })
 
-test("parseCatalog: dedupes ids, skips unnamed entries and falls back defaults", () => {
+test("parseCatalog: dedupes ids, skips unnamed entries and does not append a default model", () => {
   const payload = {
     categories: [
       { models: [{ name: "dup", context_window: 1000 }, { name: "" }, {}] },
@@ -94,16 +93,12 @@ test("parseCatalog: dedupes ids, skips unnamed entries and falls back defaults",
   assert.equal(out.filter((m) => m.id === "dup").length, 1)
   assert.equal(out[0].context, 1000)
   assert.equal(out.some((m) => m.name === "no-name"), false)
-  assert.equal(out.some((m) => m.id === "raccoon-chat-ml-5-5"), true)
+  assert.equal(out.some((m) => m.id === "raccoon-chat-ml-5-5"), false)
 })
 
-test("parseCatalog: missing or non-array payload keeps only the default model", () => {
-  const out = I.parseCatalog(null)
-  assert.equal(out.length, 1)
-  assert.equal(out[0].id, "raccoon-chat-ml-5-5")
-  assert.equal(out[0].context, 180000)
-  assert.equal(out[0].free, false)
-  assert.equal(I.parseCatalog({ categories: "nope" }).length, 1)
+test("parseCatalog: missing or non-array payload yields no models (empty catalog is an upstream failure)", () => {
+  assert.deepEqual(I.parseCatalog(null), [])
+  assert.deepEqual(I.parseCatalog({ categories: "nope" }), [])
 })
 
 test("parseCatalog: model without raccoon_thinking stays reasoning=true; declared unsupported is false", () => {
@@ -249,10 +244,12 @@ test("maskPhone: masks common phone formats and rejects short digit runs", () =>
 
 test("configModels and runtimeModel: capability shape, thinking variants and rates", () => {
   const cfg = I.configModels()
-  assert.equal(cfg["sn-sensenova-6-8-flash"].free, true)
-  assert.equal(cfg["sn-sensenova-6-8-flash"].rateWas, 0.5)
-  assert.deepEqual(cfg["sn-sensenova-6-8-flash"].modalities.input, ["text", "image"])
-  assert.deepEqual(cfg["sn-glm-5-3-flash"].modalities.input, ["text"])
+  assert.equal(cfg["sensenova-6.8-flash-lite"].free, true)
+  assert.equal(cfg["sensenova-6.8-flash-lite"].rateWas, 0.5)
+  assert.deepEqual(cfg["sensenova-6.8-flash-lite"].modalities.input, ["text", "image"])
+  assert.equal(cfg["sensenova-6.8-flash-lite"].tag, "262K")
+  assert.deepEqual(cfg["glm-5.3-flash"].modalities.input, ["text", "image"])
+  assert.equal(cfg["raccoon-chat"].tag, "180K")
   const provider = { id: "raccoon" }
   const rm = I.runtimeModel(provider, {
     id: "sn-glm-5-3",

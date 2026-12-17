@@ -131,45 +131,98 @@ function clientChatHeaders(plat = process.platform, arch = process.arch) {
   return h
 }
 
+// Fallback catalog, used only when the account's live catalog cannot be read
+// and no last-good snapshot exists (marked fellBack so magpie never routes by
+// it as the account's plan). Current account catalog models only; the old
+// raccoon-8c4485 / sn-kimi-k3 / sn-deepseek-v4-1-flash / sn-glm-5-3 /
+// sn-sensenova-6-8-flash ids are gone. Models whose limits the repo does not
+// know (sn-glm-5-4) carry no guessed context/output: "has a value, write it".
 const FALLBACK_MODELS = [
-  { id: "raccoon-8c4485", name: "Raccoon-Work", context: 1_000_000, output: 100_000, images: true, reasoning: true, rate: 1, free: false },
+  { id: "raccoon-090dd3", name: "Raccoon-Work", context: 1_000_000, output: 100_000, images: true, reasoning: true, rate: 1, free: false },
   { id: "raccoon-19b265", name: "Raccoon-Work-260817-A", context: 1_000_000, output: 100_000, images: false, reasoning: true, rate: 1, free: false },
-  { id: "raccoon-405a1c", name: "Raccoon-Work-260817-B", context: 1_000_000, output: 100_000, images: false, reasoning: false, rate: 1, free: false },
-  { id: "sn-sensenova-6-8-flash", name: "SenseNova-6.8-Flash", context: 256_000, output: 63_999, images: true, reasoning: true, rate: 0, rateWas: 0.5, free: true },
-  { id: "sn-sensenova-6-8-flash-lite", name: "SenseNova-6.8-Flash-Lite", context: 256_000, output: 63_999, images: true, reasoning: true, rate: 0, rateWas: 0.5, free: true },
-  { id: "sn-glm-5-3", name: "GLM-5-3", context: 1_000_000, output: 100_000, images: true, reasoning: true, rate: 0.75, free: false },
-  { id: "sn-kimi-k3", name: "Kimi-K3", context: 1_000_000, output: 100_000, images: true, reasoning: true, rate: 1, free: false },
-  { id: "sn-glm-5-3-flash", name: "GLM-5-3-Flash", context: 1_000_000, output: 100_000, images: false, reasoning: true, rate: 0.2, free: false },
-  { id: "sn-deepseek-v4-1-flash", name: "DeepSeek-V4.1-Flash", context: 1_000_000, output: 100_000, images: false, reasoning: true, rate: 0.25, free: false },
+  { id: "raccoon-405a1c", name: "Raccoon-Work-260817-B", context: 1_000_000, output: 100_000, images: false, reasoning: true, rate: 1, free: false },
   { id: "raccoon-chat-ml-5-5", name: "Raccoon Chat (默认)", context: 180_000, output: 80_000, images: false, reasoning: true, rate: 1, free: false },
+  { id: "sn-sensenova-6-8-flash-lite", name: "SenseNova-6.8-Flash-Lite", context: 262_144, output: 65_536, images: true, reasoning: true, rate: 0, rateWas: 0.5, free: true },
+  { id: "sn-sensenova-6-9-flash", name: "SenseNova-6.9-Flash", context: 1_000_000, output: 100_000, images: true, reasoning: true, rate: 0, rateWas: 0.5, free: true },
+  { id: "sn-qwen4-max", name: "Qwen4-Max", context: 1_000_000, output: 100_000, images: true, reasoning: true, rate: 0.75, free: false },
+  { id: "sn-minimax-m4", name: "MiniMax-M4", context: 1_000_000, output: 262_144, images: true, reasoning: true, rate: 0.8, rateWas: 1, free: false },
+  { id: "sn-glm-5-4", name: "GLM-5.4", images: false, reasoning: true, free: false },
+  { id: "sn-glm-5-3-flash", name: "GLM-5.3-Flash", context: 1_000_000, output: 100_000, images: true, reasoning: true, rate: 0.2, free: false },
+  { id: "sn-deepseek-v4-1-flash-1017", name: "DeepSeek-V4.1-Flash-1017", context: 1_000_000, output: 100_000, images: true, reasoning: true, rate: 0.25, rateWas: 0.5, free: false },
+  { id: "sn-kimi-k3-1-pro", name: "Kimi K3.1 Pro", context: 1_000_000, output: 100_000, images: true, reasoning: true, rate: 1, free: false },
+  { id: "sn-deepseek-v4-1-flash-1214", name: "DeepSeek V4.1 Flash 1214", context: 1_000_000, output: 100_000, images: true, reasoning: true, rate: 0.45, rateWas: 0.5, free: false },
 ]
+
+// Vendor ids retired from the catalog: a config that still carries one is
+// migrated out instead of listed again.
+const DELISTED_MODEL_IDS = new Set([
+  "raccoon-8c4485",
+  "sn-kimi-k3",
+  "sn-deepseek-v4-1-flash",
+  "sn-glm-5-3",
+  "sn-sensenova-6-8-flash",
+])
 
 // ---- Public model ids -------------------------------------------------------
 //
 // Magpie's front end prints the raw model id next to the display name when the
 // display name does not spell the id out (or when two models of one provider
-// share a name). These two catalog models therefore publish clean public slugs
-// that match their display names one-to-one. The vendor's sn- id stays on the
-// model as apiId and in api.id, and the old sn- id keeps working as a request
-// alias (it is never listed in the model table), so existing routes, picks and
-// gateway clients do not break.
+// share a name), and raw vendor ids (sn-… / raccoon-…) must never leak into
+// the model table, response echo or usage's served name. Every catalog model
+// therefore publishes a clean public slug whose letters and digits are spelled
+// out by its display name. The vendor's own id stays on the model as apiId and
+// in api.id; the old id keeps working as a request alias (never listed).
 const MODEL_PUBLIC_IDS = {
-  "sn-deepseek-v4-1-flash-1214": "deepseek-v4.1-flash-1214",
+  "raccoon-090dd3": "raccoon-work",
+  "raccoon-19b265": "raccoon-work-260817-a",
+  "raccoon-405a1c": "raccoon-work-260817-b",
+  "raccoon-chat-ml-5-5": "raccoon-chat",
+  "sn-sensenova-6-8-flash-lite": "sensenova-6.8-flash-lite",
+  "sn-sensenova-6-8-flash": "sensenova-6.8-flash",
+  "sn-sensenova-6-9-flash": "sensenova-6.9-flash",
+  "sn-qwen4-max": "qwen4-max",
+  "sn-minimax-m4": "minimax-m4",
+  "sn-glm-5-4": "glm-5.4",
+  "sn-glm-5-3": "glm-5.3",
+  "sn-glm-5-3-flash": "glm-5.3-flash",
+  "sn-deepseek-v4-1-flash-1017": "deepseek-v4.1-flash-1017",
+  "sn-deepseek-v4-1-flash": "deepseek-v4.1-flash",
   "sn-kimi-k3-1-pro": "kimi-k3.1-pro",
+  "sn-kimi-k3": "kimi-k3",
+  "sn-deepseek-v4-1-flash-1214": "deepseek-v4.1-flash-1214",
 }
 const MODEL_PUBLIC_NAMES = {
-  "sn-deepseek-v4-1-flash-1214": "DeepSeek V4.1 Flash 1214",
+  "raccoon-090dd3": "Raccoon-Work",
+  "raccoon-19b265": "Raccoon-Work-260817-A",
+  "raccoon-405a1c": "Raccoon-Work-260817-B",
+  "raccoon-chat-ml-5-5": "Raccoon Chat (默认)",
+  "sn-sensenova-6-8-flash-lite": "SenseNova-6.8-Flash-Lite",
+  "sn-sensenova-6-8-flash": "SenseNova-6.8-Flash",
+  "sn-sensenova-6-9-flash": "SenseNova-6.9-Flash",
+  "sn-qwen4-max": "Qwen4-Max",
+  "sn-minimax-m4": "MiniMax-M4",
+  "sn-glm-5-4": "GLM-5.4",
+  "sn-glm-5-3": "GLM-5.3",
+  "sn-glm-5-3-flash": "GLM-5.3-Flash",
+  "sn-deepseek-v4-1-flash-1017": "DeepSeek-V4.1-Flash-1017",
+  "sn-deepseek-v4-1-flash": "DeepSeek-V4.1-Flash",
   "sn-kimi-k3-1-pro": "Kimi K3.1 Pro",
+  "sn-kimi-k3": "Kimi-K3",
+  "sn-deepseek-v4-1-flash-1214": "DeepSeek V4.1 Flash 1214",
 }
-const MODEL_UPSTREAM_BY_PUBLIC = Object.fromEntries(
-  Object.entries(MODEL_PUBLIC_IDS).map(([upstream, pub]) => [pub.toLowerCase(), upstream]),
-)
-const MODEL_PUBLIC_BY_UPSTREAM = Object.fromEntries(
-  Object.entries(MODEL_PUBLIC_IDS).map(([upstream, pub]) => [upstream.toLowerCase(), pub]),
-)
-const MODEL_NAME_BY_UPSTREAM = Object.fromEntries(
-  Object.entries(MODEL_PUBLIC_NAMES).map(([upstream, name]) => [upstream.toLowerCase(), name]),
-)
+
+const modelKeyOf = (v) => String(v ?? "").trim().toLowerCase()
+const modelIdKeyOf = (v) => modelKeyOf(v).replace(/[^\p{L}\p{N}]+/gu, "")
+
+const MODEL_RECORDS = Object.entries(MODEL_PUBLIC_IDS).map(([upstream, publicId]) => ({
+  upstream,
+  publicId,
+  name: MODEL_PUBLIC_NAMES[upstream] ?? upstream,
+}))
+const MODEL_BY_UPSTREAM = new Map(MODEL_RECORDS.map((r) => [r.upstream.toLowerCase(), r]))
+const MODEL_BY_PUBLIC = new Map(MODEL_RECORDS.map((r) => [r.publicId.toLowerCase(), r]))
+const MODEL_BY_NAME = new Map(MODEL_RECORDS.map((r) => [r.name.toLowerCase(), r]))
+const MODEL_BY_NAME_KEY = new Map(MODEL_RECORDS.map((r) => [modelIdKeyOf(r.name), r]))
 
 function bareModelId(value) {
   const s = String(value ?? "").trim()
@@ -177,58 +230,75 @@ function bareModelId(value) {
   return s.slice(s.lastIndexOf("/") + 1)
 }
 
-// publicModelId maps the vendor's catalog id to the public id it is listed
-// under; ids that are not remapped come back bare and unchanged.
+// modelRecordOf finds a catalog model from any spelling: its vendor id (with
+// or without the "-p" build suffix), its public slug, its display name, or a
+// provider-prefixed form of those.
+function modelRecordOf(value) {
+  const bare = bareModelId(value)
+  if (!bare) return null
+  const key = bare.toLowerCase()
+  const look = (k) =>
+    MODEL_BY_UPSTREAM.get(k) ||
+    MODEL_BY_PUBLIC.get(k) ||
+    MODEL_BY_NAME.get(k) ||
+    MODEL_BY_NAME_KEY.get(modelIdKeyOf(k)) ||
+    null
+  return look(key) || (/-p$/.test(key) ? look(key.slice(0, -2)) : null)
+}
+
+// publicModelId maps the vendor's catalog id (or an alias / display name) to
+// the public id it is listed under; unknown ids come back bare and unchanged.
 function publicModelId(value) {
   const bare = bareModelId(value)
   if (!bare) return ""
-  return MODEL_PUBLIC_BY_UPSTREAM[bare.toLowerCase()] ?? bare
+  const rec = modelRecordOf(bare)
+  return rec ? rec.publicId : bare
 }
 
-// upstreamModelId maps a public id or the old sn- alias back to the id the
-// vendor's chat endpoint takes; unknown ids come back bare and unchanged.
+// upstreamModelId maps a public id, display name or old vendor id back to the
+// id the vendor's chat endpoint takes; unknown ids come back bare and unchanged.
 function upstreamModelId(value) {
   const bare = bareModelId(value)
   if (!bare) return ""
-  const key = bare.toLowerCase()
-  return MODEL_UPSTREAM_BY_PUBLIC[key] ?? bare
+  const rec = modelRecordOf(bare)
+  return rec ? rec.upstream : bare
 }
 
-// requestModelRemap returns the upstream id when a request names a remapped
-// model by its public slug or its old sn- alias, else null (left untouched).
+// requestModelRemap returns the upstream id when a request names a catalog
+// model by its public slug, display name or old vendor id, else null (left
+// untouched). A vendor id already going upstream stays exactly as sent.
 function requestModelRemap(value) {
   const bare = bareModelId(value)
   if (!bare) return null
+  const rec = modelRecordOf(bare)
+  if (!rec) return null
   const key = bare.toLowerCase()
-  if (MODEL_UPSTREAM_BY_PUBLIC[key]) return MODEL_UPSTREAM_BY_PUBLIC[key]
-  if (MODEL_PUBLIC_BY_UPSTREAM[key]) return key
-  return null
+  if (key === rec.upstream.toLowerCase() || key === `${rec.upstream.toLowerCase()}-p`) return bare
+  return rec.upstream
 }
 
 function publicModelName(value, fallback) {
-  const bare = bareModelId(value)
-  const mapped = bare ? MODEL_NAME_BY_UPSTREAM[bare.toLowerCase()] : undefined
-  return mapped ?? fallback
+  const rec = modelRecordOf(value)
+  return rec ? rec.name : fallback
 }
 
-// publicModelInfo describes a remapped model from either spelling of its id.
+// publicModelInfo describes a catalog model from any spelling of its id.
 function publicModelInfo(value) {
-  const bare = bareModelId(value)
-  if (!bare) return null
-  const key = bare.toLowerCase()
-  const upstream = MODEL_UPSTREAM_BY_PUBLIC[key] ?? (MODEL_PUBLIC_BY_UPSTREAM[key] ? key : null)
-  if (!upstream) return null
-  return { upstream, publicId: MODEL_PUBLIC_BY_UPSTREAM[upstream], name: MODEL_NAME_BY_UPSTREAM[upstream] }
+  const rec = modelRecordOf(value)
+  if (!rec) return null
+  return { upstream: rec.upstream, publicId: rec.publicId, name: rec.name }
 }
 
 // echoModelId is the catalog public id a response should name for a requested
 // model. Magpie hands the loader body.model = api.id (the vendor's own upstream
 // id, e.g. sn-deepseek-v4-1-flash-1214), while the catalog lists the public
 // slug (deepseek-v4.1-flash-1214); the echo and served name must be the public
-// id. Ids that are not remapped come back bare and unchanged.
+// id. Unknown ids come back bare and unchanged.
 function echoModelId(value) {
   if (typeof value !== "string") return ""
-  return publicModelId(value) || value.trim()
+  const trimmed = value.trim()
+  if (!trimmed) return ""
+  return publicModelId(trimmed) || trimmed
 }
 
 // ---- JWT helpers ------------------------------------------------------------
@@ -828,9 +898,37 @@ async function currentAuth(client, auth, force = false, opts = {}) {
 
 // ---- Models catalog ---------------------------------------------------------
 
-let catalogCache = { origin: "", models: null, at: 0, stale: false, lastError: "", lastGoodAt: 0 }
+const emptyCatalogEntry = () => ({ origin: "", accountKey: "", models: null, at: 0, stale: false, lastError: "", lastGoodAt: 0 })
+// The catalog and its entitlement-filtered result belong to one account, never
+// to the whole origin: every cache entry, in-flight request and warm backoff
+// is keyed by a hashed account identity (never the plaintext credential).
+let catalogCache = emptyCatalogEntry()
+const catalogCaches = new Map()
 const catalogFlights = new Map()
+const catalogWarm = new Map()
 const CATALOG_STALE = Symbol.for("magpie.stale")
+// Explicitly unavailable ids noticed while parsing one catalog snapshot: the
+// chat loader refuses them locally so they are never sent upstream.
+const CATALOG_EXPLICIT_UNAVAILABLE = Symbol.for("magpie.catalog.explicitUnavailable")
+
+function catalogAccountKey(token) {
+  const authToken = stripBearer(token)
+  if (!authToken) return ""
+  const claims = decodeJwtClaims(authToken)
+  const uid = extractUserId(claims)
+  const basis = uid ? `uid:${uid}` : `token:${authToken}`
+  return createHash("sha256").update(basis).digest("hex").slice(0, 24)
+}
+
+function catalogEntryFor(token) {
+  const key = catalogAccountKey(token)
+  return key ? catalogCaches.get(key) ?? null : null
+}
+
+function catalogModelsFor(token, base = llmBase()) {
+  const entry = catalogEntryFor(token)
+  return entry && entry.origin === base && Array.isArray(entry.models) ? entry.models : null
+}
 
 function numOf(v) {
   const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v.trim()) : NaN
@@ -975,11 +1073,517 @@ function thinkingOf(modelId, models = catalogCache.models) {
   return hit?.thinking ?? null
 }
 
-function parseCatalog(payload) {
+// ---- Model limits, context tags & account availability ----------------------
+
+const ONE_MILLION = 1_000_000
+const MODEL_TAG_MAX = 16
+
+function positiveIntOf(...values) {
+  for (const v of values) {
+    const n = numOf(v)
+    if (n !== undefined && n > 0) return Math.floor(n)
+  }
+  return undefined
+}
+
+// limitContextOf clamps any real window >= 1,000,000 to exactly 1,000,000 so
+// Magpie's ctxShort prints "1M" (1,048,576 would print "1.0M"); smaller
+// windows keep their real value.
+function limitContextOf(context) {
+  const n = positiveIntOf(context)
+  if (n === undefined) return undefined
+  return n >= ONE_MILLION ? ONE_MILLION : n
+}
+
+function contextTagFor(context) {
+  const n = positiveIntOf(context)
+  if (n === undefined || n >= ONE_MILLION) return ""
+  const k = Math.round(n / 1000)
+  return k > 0 ? `${k}K` : ""
+}
+
+// Old context tokens written by earlier versions: any "<n>K" or "<n>M" token
+// (including a redundant 1M). Stripped in a loop from the front, the back and
+// between separators so the tag never carries a stale K/1M token and
+// recomputing is idempotent.
+const TAG_CONTEXT_ATOM = "\\d+(?:\\.\\d+)?\\s*[KM]"
+const TAG_LEADING_CONTEXT = new RegExp(`^(?:${TAG_CONTEXT_ATOM})(?:\\s*[·|/,-]\\s*|\\s+|$)`, "i")
+const TAG_TRAILING_CONTEXT = new RegExp(`(?:^|\\s*[·|/,-]\\s*|\\s+)(?:${TAG_CONTEXT_ATOM})\\s*$`, "i")
+const TAG_INLINE_CONTEXT = new RegExp(`(?:\\s*[·|/,-]\\s*)(?:${TAG_CONTEXT_ATOM})(?=\\s*(?:$|[·|/,-]))`, "gi")
+
+function wellFormedTag(value) {
+  const s = String(value ?? "").trim()
+  try {
+    return typeof s.toWellFormed === "function" ? s.toWellFormed() : s
+  } catch {
+    return s
+  }
+}
+
+// truncateTagText keeps whole code points so a surrogate pair is never cut
+// into a lone surrogate; the result stays within maxLength UTF-16 units.
+function truncateTagText(text, maxLength) {
+  const s = String(text ?? "")
+  if (maxLength <= 0) return ""
+  if (s.length <= maxLength) return s
+  let out = ""
+  for (const ch of s) {
+    if (out.length + ch.length > maxLength) break
+    out += ch
+  }
+  return out.trimEnd()
+}
+
+function stripOldContextTag(tag) {
+  let s = wellFormedTag(tag)
+  if (!s) return ""
+  // One pass strips at most one token from each end, so a tag carrying many
+  // old 1M/K tokens needs one pass per token; bound by the input length
+  // instead of a fixed pass count so 17+ tokens are fully removed.
+  const maxPasses = s.length + 8
+  for (let pass = 0; pass < maxPasses; pass++) {
+    const before = s
+    s = s.replace(TAG_LEADING_CONTEXT, "")
+    s = s.replace(TAG_TRAILING_CONTEXT, "")
+    s = s.replace(TAG_INLINE_CONTEXT, "")
+    s = wellFormedTag(s)
+    if (s === before) break
+  }
+  return wellFormedTag(s)
+}
+
+// modelTagOf gives a sub-1M model its "262K" / "180K" tag (Magpie only draws
+// its own context badge at >= 1M). Old context tokens are stripped first, so
+// >= 1M never keeps a redundant 1M (or stale K) tag; any remaining original
+// tag is merged into "上下文 · 原tag". The result never exceeds 16 characters
+// and truncation never leaves a lone surrogate or drops it whole.
+function modelTagOf(context, existingTag) {
+  const rest = stripOldContextTag(wellFormedTag(existingTag))
+  const k = contextTagFor(context)
+  if (!k) return truncateTagText(rest, MODEL_TAG_MAX) || undefined
+  if (!rest) return k
+  const spaced = `${k} · ${rest}`
+  if (spaced.length <= MODEL_TAG_MAX) return spaced
+  const tight = `${k}·${rest}`
+  if (tight.length <= MODEL_TAG_MAX) return tight
+  const room = MODEL_TAG_MAX - k.length - 1
+  if (room < 1) return k
+  const kept = truncateTagText(rest, room)
+  return kept ? `${k}·${kept}` : k
+}
+
+function modelLimitOf(context, output) {
+  const limit = {}
+  const c = limitContextOf(context)
+  if (c !== undefined) limit.context = c
+  const o = positiveIntOf(output)
+  if (o !== undefined) limit.output = o
+  return Object.keys(limit).length ? limit : undefined
+}
+
+function findField(obj, key) {
+  if (!obj || typeof obj !== "object") return { found: false, value: undefined }
+  if (Object.prototype.hasOwnProperty.call(obj, key)) return { found: true, value: obj[key] }
+  const lower = String(key).toLowerCase()
+  for (const k of Object.keys(obj)) {
+    if (k.toLowerCase() === lower) return { found: true, value: obj[k] }
+  }
+  return { found: false, value: undefined }
+}
+
+function accountPlanOf(entitlement) {
+  if (!entitlement || typeof entitlement !== "object") return { known: false, pro: false, planType: "", plan: "" }
+  const officeHit = findField(entitlement, "office")
+  const codeHit = findField(entitlement, "code")
+  const office = officeHit.value && typeof officeHit.value === "object" ? officeHit.value : {}
+  const codeObj = codeHit.value && typeof codeHit.value === "object" ? codeHit.value : {}
+  const proEnable =
+    boolish(findField(office, "pro_enable").value ?? findField(office, "proEnable").value) === true ||
+    boolish(findField(codeObj, "pro_enable").value ?? findField(codeObj, "proEnable").value) === true
+  const activePlan = findField(office, "active_plan").value ?? findField(office, "activePlan").value
+  const activeType =
+    activePlan && typeof activePlan === "object"
+      ? findField(activePlan, "type").value || findField(activePlan, "name").value
+      : undefined
+  const planTypeRaw =
+    activeType ||
+    findField(office, "plan_type").value ||
+    findField(office, "planType").value ||
+    findField(codeObj, "plan_type").value ||
+    findField(codeObj, "planType").value ||
+    ""
+  const planType = String(planTypeRaw ?? "").trim()
+  const plan = proEnable ? (planType && planType.toLowerCase() !== "none" ? planType : "Pro") : "Free"
+  return { known: true, pro: proEnable, planType, plan }
+}
+
+function normalizeCatalogAccount(opts) {
+  if (!opts || typeof opts !== "object") return { known: false, pro: false, planType: "", plan: "" }
+  const src = findField(opts, "account").value
+  const body = src && typeof src === "object" ? src : opts
+  if (["office", "code", "active_plan", "activePlan"].some((k) => findField(body, k).found)) return accountPlanOf(body)
+  const proRaw = findField(body, "pro").value ?? findField(body, "proEnable").value ?? findField(body, "pro_enable").value
+  const planTypeRaw = findField(body, "planType").value ?? findField(body, "plan_type").value
+  const planRaw = findField(body, "plan").value
+  const knownRaw = findField(body, "known")
+  if (knownRaw.found && typeof boolish(knownRaw.value) === "boolean") {
+    return {
+      known: boolish(knownRaw.value),
+      pro: boolish(proRaw) === true,
+      planType: String(planTypeRaw ?? "").trim(),
+      plan: String(planRaw ?? "").trim(),
+    }
+  }
+  const signal = knownRaw.found || proRaw !== undefined || planRaw !== undefined || planTypeRaw !== undefined
+  if (!signal) return { known: false, pro: false, planType: "", plan: "" }
+  const pro = boolish(proRaw) === true
+  const planType = String(planTypeRaw ?? "").trim()
+  const plan = String(planRaw ?? (pro ? (planType && planType.toLowerCase() !== "none" ? planType : "Pro") : "Free")).trim()
+  return { known: true, pro, planType, plan }
+}
+
+const AVAILABILITY_FALSE_KEYS = [
+  "visible", "is_visible", "isVisible", "visibility", "shown", "is_shown",
+  "available", "is_available", "isAvailable", "usable", "is_usable",
+  "enabled", "is_enabled", "isEnabled", "enable", "is_enable",
+  "active", "is_active", "allowed", "is_allowed",
+  "authorized", "is_authorized", "permitted", "is_permitted",
+  "can_use", "canUse", "accessible", "is_accessible",
+]
+const AVAILABILITY_TRUE_KEYS = [
+  "hidden", "is_hidden", "isHidden", "disabled", "is_disabled", "isDisabled",
+  "forbidden", "is_forbidden", "unavailable", "is_unavailable",
+  "blocked", "is_blocked", "restricted", "is_restricted",
+  "delisted", "is_delisted",
+]
+// Boolean rejection keys inside a permission/access object: true means the
+// model is explicitly refused, not merely plan-gated.
+const DENY_TRUE_KEYS = [
+  "denied", "is_denied", "isDenied", "deny", "is_deny", "isDeny",
+  "rejected", "is_rejected", "isRejected", "refused", "is_refused", "isRefused",
+  "disallowed", "is_disallowed", "isDisallowed", "revoked", "is_revoked", "isRevoked",
+  "unauthorized", "is_unauthorized", "isUnauthorized",
+  "no_permission", "noPermission", "no_access", "noAccess",
+  "not_allowed", "notAllowed", "not_permitted", "notPermitted",
+]
+const PERMISSION_KEYS = [
+  "permission", "permissions", "access", "access_level", "accessLevel",
+  "authorization", "auth", "auth_status", "privilege", "privileges",
+  "entitlement", "entitlements",
+]
+const PLAN_BOOL_KEYS = [
+  "pro_only", "proOnly", "is_pro", "isPro", "need_pro", "needPro", "require_pro", "requirePro",
+  "vip_only", "vipOnly", "is_vip", "isVip", "need_vip", "needVip", "require_vip", "requireVip",
+  "premium_only", "premiumOnly", "paid_only", "paidOnly", "member_only", "memberOnly",
+  "need_member", "needMember",
+]
+const PLAN_VALUE_KEYS = [
+  "plan", "plans", "required_plan", "requiredPlan", "min_plan", "minPlan",
+  "plan_type", "planType", "plan_types", "planTypes", "tier", "tiers",
+  "membership", "member_level", "memberLevel", "available_plans", "availablePlans",
+  "allowed_plans", "allowedPlans", "require_plan", "requirePlan",
+]
+const STATUS_KEYS = ["status", "state", "model_status", "modelStatus", "availability", "availability_status", "availabilityStatus"]
+const UNAVAILABLE_STATUSES = new Set([
+  "hidden", "disabled", "unavailable", "offline", "forbidden", "blocked",
+  "no_permission", "no-permission", "not_available", "not-available",
+  "coming_soon", "coming-soon", "delisted", "suspended", "inactive", "denied",
+])
+const DENY_WORDS = new Set([
+  "none", "no", "false", "0", "denied", "deny", "forbidden", "blocked", "unavailable",
+  "hidden", "disabled", "restricted", "rejected", "refused", "no_permission", "nopermission",
+  "no_access", "noaccess", "unauthorized", "not_allowed", "not-allowed", "not_authorized",
+  "not_permitted", "inactive", "expired", "suspended", "delisted", "offline",
+])
+const FREE_PLAN_WORDS = new Set(["all", "any", "public", "everyone", "everybody", "free", "basic", "default", "open"])
+const PAID_PLAN_WORDS = new Set([
+  "pro", "vip", "paid", "plus", "premium", "max", "ultra", "enterprise",
+  "team", "business", "advanced", "member", "gold", "platinum", "diamond",
+])
+
+function boolish(value) {
+  if (typeof value === "boolean") return value
+  if (typeof value === "number") return value !== 0
+  if (typeof value === "string") {
+    const s = value.trim().toLowerCase()
+    if (["true", "1", "yes", "y", "on", "available", "allowed", "visible", "enabled", "active", "ok"].includes(s)) return true
+    if (["false", "0", "no", "n", "off", "unavailable", "denied", "forbidden", "hidden", "disabled", "inactive", "none"].includes(s)) return false
+  }
+  return undefined
+}
+
+function fieldOfEntry(entry, keys) {
+  const params = findField(entry, "params").value
+  const sources = [entry, params && typeof params === "object" ? params : null]
+  for (const src of sources) {
+    if (!src || typeof src !== "object") continue
+    for (const key of keys) {
+      const hit = findField(src, key)
+      if (hit.found && hit.value !== undefined && hit.value !== null) return hit.value
+    }
+  }
+  return undefined
+}
+
+function accountIsPaid(account) {
+  if (!account?.known) return false
+  if (account.pro === true) return true
+  const plan = String(account.plan || account.planType || "").toLowerCase()
+  return !!plan && plan !== "free" && PAID_PLAN_WORDS.has(plan)
+}
+
+function isPaidPlanWord(w) {
+  return PAID_PLAN_WORDS.has(w) || /(?:^|[_\-\s])(?:pro|vip|paid|premium|plus|max|ultra|enterprise|team|business|advanced|member)(?:$|[_\-\s])/.test(w)
+}
+
+// planValueDenied classifies an explicit rejection written in a plan value
+// (none / denied / disabled / false / 0 …) as a hard unavailable marker rather
+// than an account/plan threshold, so the empty-filter fallback never relaxes it.
+function planValueDenied(value) {
+  if (value === undefined || value === null) return false
+  if (typeof value === "boolean") return value === false
+  if (typeof value === "number") return value === 0
+  if (typeof value === "string") {
+    const s = value.trim().toLowerCase()
+    return !!s && DENY_WORDS.has(s)
+  }
+  if (Array.isArray(value)) return value.some((v) => planValueDenied(v))
+  if (typeof value === "object") {
+    for (const k of DENY_TRUE_KEYS) {
+      const hit = findField(value, k)
+      if (hit.found && boolish(hit.value) === true) return true
+    }
+    const nested = value.type ?? value.name ?? value.plan ?? value.level ?? value.code ?? value.id
+    if (nested !== undefined && nested !== null && nested !== value) return planValueDenied(nested)
+  }
+  return false
+}
+
+function planAllows(value, account) {
+  const raw = Array.isArray(value) ? value : [value]
+  const words = []
+  for (const v of raw) {
+    if (v === undefined || v === null) continue
+    if (typeof v === "boolean") {
+      if (v === false) return false
+      continue
+    }
+    if (typeof v === "object") {
+      const nested = v.type ?? v.name ?? v.plan ?? v.level ?? v.code ?? v.id
+      if (nested !== undefined) words.push(String(nested).trim().toLowerCase())
+      continue
+    }
+    const s = String(v).trim().toLowerCase()
+    if (s) words.push(s)
+  }
+  if (!words.length) return true
+  // Explicit deny words reject for every account; free/open words allow any.
+  if (words.some((w) => DENY_WORDS.has(w))) return false
+  if (words.some((w) => FREE_PLAN_WORDS.has(w))) return true
+  const paid = words.filter(isPaidPlanWord)
+  // A value outside the plan vocabulary (e.g. "standard") is not an explicit
+  // paid requirement, so it must not delete the model for a known account.
+  if (!paid.length) return true
+  if (!account?.known) return false
+  const mine = [account.plan, account.planType].filter(Boolean).map((s) => String(s).toLowerCase())
+  if (paid.some((w) => mine.some((a) => a && (a === w || a.includes(w) || w.includes(a))))) return true
+  if (account.pro === true && paid.some((w) => PAID_PLAN_WORDS.has(w) && w !== "max" && w !== "ultra")) return true
+  return false
+}
+
+// permissionBlockOf classifies a permission/access value: "explicit" for a
+// hard deny (false / 0 / deny words / disabled status), "plan" for a paid
+// plan requirement this account cannot satisfy, or null when nothing blocks
+// the model. Keeping the two apart lets the empty-filter fallback relax only
+// plan gates and never list an explicitly disabled model.
+function permissionBlockOf(value, account) {
+  if (value === undefined || value === null) return null
+  if (typeof value === "boolean") return value === false ? "explicit" : null
+  if (typeof value === "number") return value === 0 ? "explicit" : null
+  if (typeof value === "string") {
+    const s = value.trim().toLowerCase()
+    if (!s) return null
+    if (DENY_WORDS.has(s)) return "explicit"
+    if (FREE_PLAN_WORDS.has(s)) return null
+    if (isPaidPlanWord(s)) return planAllows(s, account) ? null : "plan"
+    return null
+  }
+  if (Array.isArray(value)) {
+    if (!value.length) return null
+    // An explicit deny value inside the array filters the model even when the
+    // account is unknown — planAllows must never swallow it as "unknown word".
+    let plan = false
+    for (const v of value) {
+      if (typeof v === "string") {
+        if (DENY_WORDS.has(v.trim().toLowerCase())) return "explicit"
+        continue
+      }
+      if (typeof v === "boolean") {
+        if (v === false) return "explicit"
+        continue
+      }
+      if (typeof v === "number") {
+        if (v === 0) return "explicit"
+        continue
+      }
+      if (v && typeof v === "object" && !Array.isArray(v)) {
+        const nested = permissionBlockOf(v, account)
+        if (nested === "explicit") return "explicit"
+        if (nested === "plan") plan = true
+      }
+    }
+    const planWords = value
+      .filter((v) => typeof v === "string")
+      .map((v) => v.trim().toLowerCase())
+      .filter((s) => s && (FREE_PLAN_WORDS.has(s) || isPaidPlanWord(s)))
+    if (planWords.length && !planAllows(planWords, account)) plan = true
+    return plan ? "plan" : null
+  }
+  if (typeof value === "object") {
+    for (const k of AVAILABILITY_FALSE_KEYS) {
+      const hit = findField(value, k)
+      if (hit.found && boolish(hit.value) === false) return "explicit"
+    }
+    for (const k of AVAILABILITY_TRUE_KEYS) {
+      const hit = findField(value, k)
+      if (hit.found && boolish(hit.value) === true) return "explicit"
+    }
+    for (const k of DENY_TRUE_KEYS) {
+      const hit = findField(value, k)
+      if (hit.found && boolish(hit.value) === true) return "explicit"
+    }
+    for (const k of STATUS_KEYS) {
+      const hit = findField(value, k)
+      if (hit.found && typeof hit.value === "string" && UNAVAILABLE_STATUSES.has(hit.value.trim().toLowerCase())) return "explicit"
+    }
+    let plan = false
+    for (const k of PLAN_BOOL_KEYS) {
+      const hit = findField(value, k)
+      if (hit.found && boolish(hit.value) === true && !accountIsPaid(account)) plan = true
+    }
+    for (const k of PLAN_VALUE_KEYS) {
+      const hit = findField(value, k)
+      if (!hit.found) continue
+      if (planValueDenied(hit.value)) return "explicit"
+      if (!planAllows(hit.value, account)) plan = true
+    }
+    return plan ? "plan" : null
+  }
+  return null
+}
+
+function permissionDenied(value, account) {
+  return permissionBlockOf(value, account) !== null
+}
+
+// entryExplicitUnavailable is true only for a hard unavailable marker in the
+// catalog (visible:false, hidden, disabled, unavailable status, denied
+// permission). It is never relaxed by the empty-filter fallback.
+function entryExplicitUnavailable(entry, account) {
+  for (const k of AVAILABILITY_FALSE_KEYS) {
+    const v = fieldOfEntry(entry, [k])
+    if (v !== undefined && boolish(v) === false) return true
+  }
+  for (const k of AVAILABILITY_TRUE_KEYS) {
+    const v = fieldOfEntry(entry, [k])
+    if (v !== undefined && boolish(v) === true) return true
+  }
+  for (const k of DENY_TRUE_KEYS) {
+    const v = fieldOfEntry(entry, [k])
+    if (v !== undefined && boolish(v) === true) return true
+  }
+  for (const k of STATUS_KEYS) {
+    const v = fieldOfEntry(entry, [k])
+    if (typeof v === "string" && UNAVAILABLE_STATUSES.has(v.trim().toLowerCase())) return true
+  }
+  for (const k of PLAN_VALUE_KEYS) {
+    const v = fieldOfEntry(entry, [k])
+    if (v !== undefined && planValueDenied(v)) return true
+  }
+  for (const k of PERMISSION_KEYS) {
+    const v = fieldOfEntry(entry, [k])
+    if (v !== undefined && permissionBlockOf(v, account) === "explicit") return true
+  }
+  return false
+}
+
+// entryPlanBlocked is true only for an account/plan threshold: pro-only
+// flags, plan values the account cannot satisfy, or a paid-plan permission.
+// Explicit deny words inside a plan value are hard unavailable, not a
+// threshold, and are left to entryExplicitUnavailable.
+function entryPlanBlocked(entry, account) {
+  for (const k of PLAN_BOOL_KEYS) {
+    const v = fieldOfEntry(entry, [k])
+    if (v !== undefined && boolish(v) === true && !accountIsPaid(account)) return true
+  }
+  for (const k of PLAN_VALUE_KEYS) {
+    const v = fieldOfEntry(entry, [k])
+    if (v === undefined || planValueDenied(v)) continue
+    if (!planAllows(v, account)) return true
+  }
+  for (const k of PERMISSION_KEYS) {
+    const v = fieldOfEntry(entry, [k])
+    if (v !== undefined && permissionBlockOf(v, account) === "plan") return true
+  }
+  return false
+}
+
+// entryUnavailable reads the catalog's own permission / visibility / plan
+// fields when the vendor sends them. Unknown fields are ignored; explicit
+// negatives and plan requirements the account cannot satisfy are filtered.
+function entryUnavailable(entry, account) {
+  return entryExplicitUnavailable(entry, account) || entryPlanBlocked(entry, account)
+}
+
+function catalogHasPlanFields(payload) {
   const data = payload?.data && typeof payload.data === "object" ? payload.data : payload
   const categories = Array.isArray(data?.categories) ? data.categories : []
+  const paidWord = (v) => {
+    const s = String(v ?? "").trim().toLowerCase()
+    return PAID_PLAN_WORDS.has(s)
+  }
+  for (const cat of categories) {
+    for (const entry of Array.isArray(cat?.models) ? cat.models : []) {
+      const params = findField(entry, "params").value
+      for (const src of [entry, params && typeof params === "object" ? params : null]) {
+        if (!src || typeof src !== "object") continue
+        for (const k of [...PLAN_BOOL_KEYS, ...PLAN_VALUE_KEYS]) {
+          const hit = findField(src, k)
+          if (hit.found && hit.value !== undefined && hit.value !== null) return true
+        }
+        for (const k of PERMISSION_KEYS) {
+          const hit = findField(src, k)
+          if (!hit.found) continue
+          const v = hit.value
+          if (paidWord(v)) return true
+          if (Array.isArray(v) && v.some(paidWord)) return true
+          if (v && typeof v === "object") {
+            if ([...PLAN_BOOL_KEYS, ...PLAN_VALUE_KEYS].some((pk) => findField(v, pk).found)) return true
+            if (paidWord(findField(v, "plan").value ?? findField(v, "type").value ?? findField(v, "level").value ?? findField(v, "name").value)) return true
+          }
+        }
+      }
+    }
+  }
+  return false
+}
+
+function parseCatalog(payload, opts = {}) {
+  const data = payload?.data && typeof payload.data === "object" ? payload.data : payload
+  const categories = Array.isArray(data?.categories) ? data.categories : []
+  const account = normalizeCatalogAccount(opts)
   const seen = new Set()
-  const out = []
+  const kept = []
+  const planOnly = []
+  const explicitKeys = new Set()
+  const noteExplicit = (...values) => {
+    for (const value of values) {
+      const raw = String(value ?? "").trim().toLowerCase()
+      if (raw) explicitKeys.add(raw)
+      const norm = normalizedModel(value)
+      if (norm) explicitKeys.add(norm)
+    }
+  }
   for (const cat of categories) {
     for (const entry of Array.isArray(cat?.models) ? cat.models : []) {
       const rawId = String(entry?.name || entry?.model_name || "").trim()
@@ -993,8 +1597,28 @@ function parseCatalog(payload) {
       const displayName = publicModelName(rawId, catalogName)
       const tags = (Array.isArray(entry?.tags) ? entry.tags : []).map((t) => String(t ?? "").trim().toLowerCase()).filter(Boolean)
       const images = tags.some((t) => t === "vision" || t === "image" || t === "image-understanding")
-      const context = Math.floor(numOf(entry?.context_window ?? entry?.contextWindow ?? entry?.params?.context_window ?? entry?.params?.contextWindow) || 200_000)
-      const output = Math.floor(numOf(entry?.max_tokens ?? entry?.maxTokens ?? entry?.params?.max_tokens ?? entry?.params?.maxTokens) || 64_000)
+      const context = positiveIntOf(
+        entry?.context_window,
+        entry?.contextWindow,
+        entry?.params?.context_window,
+        entry?.params?.contextWindow,
+        entry?.context_length,
+        entry?.contextLength,
+        entry?.max_input_tokens,
+        entry?.maxInputTokens,
+        entry?.params?.context_length,
+        entry?.params?.max_input_tokens,
+      )
+      const output = positiveIntOf(
+        entry?.max_tokens,
+        entry?.maxTokens,
+        entry?.params?.max_tokens,
+        entry?.params?.maxTokens,
+        entry?.max_output_tokens,
+        entry?.maxOutputTokens,
+      )
+      const rawTag = String(entry?.tag ?? entry?.model_tag ?? entry?.modelTag ?? entry?.params?.tag ?? "").trim()
+      const tag = modelTagOf(context, rawTag)
       const baseRate = numOf(entry?.billing_multiplier)
       const effRate = numOf(entry?.billing_effective_multiplier)
       const rate = effRate ?? baseRate
@@ -1007,24 +1631,39 @@ function parseCatalog(payload) {
       const rawThinking = entry?.params?.raccoon_thinking
       const thinking = normalizeRaccoonThinking(rawThinking)
       const declaresThinking = !!rawThinking && typeof rawThinking === "object" && !Array.isArray(rawThinking)
-      out.push({
+      const model = {
         id,
         ...(id !== rawId ? { apiId: rawId } : {}),
         name: displayName,
-        context,
-        output,
+        ...(context !== undefined ? { context } : {}),
+        ...(output !== undefined ? { output } : {}),
+        ...(tag ? { tag } : {}),
         images,
         reasoning: declaresThinking ? thinking?.supported === true : true,
         ...(thinking ? { thinking } : {}),
         free,
         ...(rate !== undefined ? { rate } : {}),
         ...(rateWas !== undefined ? { rateWas } : {}),
-      })
+      }
+      // Explicitly unavailable entries (visible:false, hidden, disabled,
+      // denied …) are never listed. Plan-gated entries are filtered first,
+      // but if that leaves nothing the fallback relaxes only the account/plan
+      // threshold — an explicit disable is never let through.
+      if (entryExplicitUnavailable(entry, account)) {
+        noteExplicit(rawId, id, displayName, catalogName)
+      } else if (entryPlanBlocked(entry, account)) {
+        planOnly.push(model)
+      } else {
+        kept.push(model)
+      }
     }
   }
-  if (!seen.has("raccoon-chat-ml-5-5")) {
-    out.push({ id: "raccoon-chat-ml-5-5", name: "Raccoon Chat (默认)", context: 180_000, output: 80_000, images: false, reasoning: true, rate: 1, free: false })
-  }
+  const out = kept.length ? kept : planOnly
+  Object.defineProperty(out, CATALOG_EXPLICIT_UNAVAILABLE, {
+    value: explicitKeys,
+    enumerable: false,
+    configurable: true,
+  })
   return out
 }
 
@@ -1032,6 +1671,13 @@ function markStale(models) {
   const out = Array.isArray(models) ? models.slice() : []
   Object.defineProperty(out, "stale", { value: true, enumerable: false, configurable: true })
   out[CATALOG_STALE] = true
+  if (models && models[CATALOG_EXPLICIT_UNAVAILABLE]) {
+    Object.defineProperty(out, CATALOG_EXPLICIT_UNAVAILABLE, {
+      value: models[CATALOG_EXPLICIT_UNAVAILABLE],
+      enumerable: false,
+      configurable: true,
+    })
+  }
   return out
 }
 
@@ -1040,52 +1686,83 @@ function isStaleCatalog(models) {
 }
 
 async function loadCatalogFromUpstream(base, token) {
-  const headers = { Accept: "application/json" }
-  if (token) headers.Authorization = "Bearer " + stripBearer(token)
+  const authToken = stripBearer(token)
+  // Never ask the catalog anonymously: a generic unauthenticated catalog is
+  // not this account's plan.
+  if (!authToken) throw new Error("sign-in required for model catalog")
+  const headers = { Accept: "application/json", Authorization: "Bearer " + authToken }
   const res = await fetch(`${base}/model_catalog`, {
     headers,
     signal: AbortSignal.timeout(10_000),
   })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   const payload = await res.json()
-  const models = parseCatalog(payload)
-  if (!models.length) throw new Error("empty catalog")
+  let opts = {}
+  if (catalogHasPlanFields(payload)) {
+    let account = { known: false, pro: false, planType: "", plan: "" }
+    try {
+      account = accountPlanOf(await apiGetJson("/api/web/auth/v1/entitlement_info", authToken))
+    } catch {}
+    opts = { account }
+  }
+  const models = parseCatalog(payload, opts)
+  const explicit = models[CATALOG_EXPLICIT_UNAVAILABLE]
+  // A catalog whose every entry is explicitly unavailable is not "empty": its
+  // explicit unavailable set must survive so provider.models can filter its
+  // fallback list and the chat loader can refuse those models locally.
+  if (!models.length && !(explicit && explicit.size)) throw new Error("empty catalog")
   return models
 }
 
-// fetchLiveModels reads the catalog with a TTL cache, one shared in-flight
-// request per origin (single-flight) and a last-good snapshot: when the TTL
-// has lapsed and the upstream read fails, the previous list is returned marked
-// stale instead of failing the caller; the failure is never cached, so the
-// next caller tries the upstream again. With no last-good the error is thrown.
+// fetchLiveModels reads the catalog with a per-account TTL cache, one shared
+// in-flight request per origin+account (single-flight) and a last-good
+// snapshot: when the TTL has lapsed and the upstream read fails, this account's
+// previous list is returned marked stale instead of failing the caller; the
+// failure is never cached, so the next caller tries the upstream again. With
+// no last-good the error is thrown. Cache entries and flights are isolated by
+// the account identity (hashed), never shared by origin across accounts.
 async function fetchLiveModels(token) {
   const base = llmBase()
-  if (catalogCache.models && catalogCache.origin === base && !catalogCache.stale && Date.now() - catalogCache.at < CATALOG_TTL_MS) {
-    return catalogCache.models
+  const authToken = stripBearer(token)
+  if (!authToken) throw new Error("sign-in required for model catalog")
+  const accountKey = catalogAccountKey(authToken)
+  if (!accountKey) throw new Error("sign-in required for model catalog")
+  const cached = catalogCaches.get(accountKey)
+  if (cached && cached.models && cached.origin === base && !cached.stale && Date.now() - cached.at < CATALOG_TTL_MS) {
+    catalogCache = cached
+    return cached.models
   }
-  let flight = catalogFlights.get(base)
+  const flightKey = `${base}|${accountKey}`
+  let flight = catalogFlights.get(flightKey)
   if (!flight) {
     flight = (async () => {
       try {
-        const models = await loadCatalogFromUpstream(base, token)
+        const models = await loadCatalogFromUpstream(base, authToken)
         const now = Date.now()
-        catalogCache = { origin: base, models, at: now, stale: false, lastError: "", lastGoodAt: now }
+        const next = { origin: base, accountKey, models, at: now, stale: false, lastError: "", lastGoodAt: now }
+        catalogCaches.set(accountKey, next)
+        catalogCache = next
         return models
       } catch (e) {
         const lastError = redactText(e?.message ?? e)
-        const sameOrigin = catalogCache.origin === base
-        const lastGood = sameOrigin && Array.isArray(catalogCache.models) ? catalogCache.models : null
+        const prev = catalogCaches.get(accountKey)
+        const sameOrigin = prev?.origin === base
+        const lastGood = sameOrigin && Array.isArray(prev.models) ? prev.models : null
         if (lastGood) {
-          catalogCache = { ...catalogCache, origin: base, stale: true, lastError }
+          const next = { ...prev, origin: base, accountKey, stale: true, lastError }
+          catalogCaches.set(accountKey, next)
+          catalogCache = next
           return markStale(lastGood)
         }
-        catalogCache = { origin: base, models: null, at: 0, stale: false, lastError, lastGoodAt: 0 }
+        const next = { origin: base, accountKey, models: null, at: 0, stale: false, lastError, lastGoodAt: 0 }
+        catalogCaches.set(accountKey, next)
+        catalogCache = next
         throw e
       } finally {
-        catalogFlights.delete(base)
+        catalogFlights.delete(flightKey)
       }
     })()
-    catalogFlights.set(base, flight)
+    catalogFlights.set(flightKey, flight)
   }
   return flight
 }
@@ -1093,19 +1770,30 @@ async function fetchLiveModels(token) {
 // warmCatalog reads the catalog for a chat request that arrives before any model
 // listing. It waits at most WARM_WAIT_MS, shares fetchLiveModels' single-flight,
 // and a read that failed (or returned a stale last-good) is not retried by the
-// warm path for WARM_RETRY_MS, so a slow or failing catalog never holds every
-// request up for fetchLiveModels' 10s.
+// warm path for WARM_RETRY_MS per account, so a slow or failing catalog never
+// holds every request up for fetchLiveModels' 10s.
 const WARM_WAIT_MS = 2_000
 const WARM_RETRY_MS = 60_000
-let catalogWarm = { origin: "", retryAt: 0 }
 
 async function warmCatalog(token) {
   const base = llmBase()
-  if (catalogCache.models && catalogCache.origin === base && !catalogCache.stale && Date.now() - catalogCache.at < CATALOG_TTL_MS) return
-  if (catalogWarm.origin !== base) catalogWarm = { origin: base, retryAt: 0 }
-  const w = catalogWarm
+  const authToken = stripBearer(token)
+  if (!authToken) return
+  const accountKey = catalogAccountKey(authToken)
+  if (!accountKey) return
+  const cached = catalogCaches.get(accountKey)
+  if (cached && cached.models && cached.origin === base && !cached.stale && Date.now() - cached.at < CATALOG_TTL_MS) {
+    catalogCache = cached
+    return
+  }
+  const warmKey = `${base}|${accountKey}`
+  let w = catalogWarm.get(warmKey)
+  if (!w) {
+    w = { origin: base, retryAt: 0 }
+    catalogWarm.set(warmKey, w)
+  }
   if (Date.now() < w.retryAt) return
-  const pending = fetchLiveModels(token).then(
+  const pending = fetchLiveModels(authToken).then(
     (models) => {
       if (isStaleCatalog(models)) w.retryAt = Date.now() + WARM_RETRY_MS
     },
@@ -1123,9 +1811,13 @@ function catalogState() {
 }
 
 function resetCatalogState(next = {}) {
-  catalogCache = { origin: "", models: null, at: 0, stale: false, lastError: "", lastGoodAt: 0, ...next }
+  catalogCaches.clear()
   catalogFlights.clear()
-  catalogWarm = { origin: "", retryAt: 0 }
+  catalogWarm.clear()
+  const { token, accountKey: explicitKey, ...rest } = next
+  const accountKey = explicitKey || (token ? catalogAccountKey(token) : "")
+  catalogCache = { origin: "", accountKey, models: null, at: 0, stale: false, lastError: "", lastGoodAt: 0, ...rest }
+  if (accountKey) catalogCaches.set(accountKey, catalogCache)
   return catalogCache
 }
 
@@ -1137,28 +1829,72 @@ function fellBack(models) {
   return Object.assign({ ...(models ?? {}) }, { [Symbol.for("magpie.fellBack")]: true })
 }
 
+function explicitUnavailableKeysOf(models) {
+  const keys = models && models[CATALOG_EXPLICIT_UNAVAILABLE]
+  return keys instanceof Set && keys.size ? keys : null
+}
+
+function explicitUnavailableMatches(blocked, value) {
+  if (!blocked || !blocked.size || value === undefined || value === null) return false
+  const raw = String(value).trim().toLowerCase()
+  if (!raw) return false
+  if (blocked.has(raw)) return true
+  const bare = bareModelId(raw)
+  if (bare && blocked.has(bare)) return true
+  const pub = publicModelId(raw).toLowerCase()
+  if (pub && blocked.has(pub)) return true
+  const norm = normalizedModel(raw)
+  if (norm && blocked.has(norm)) return true
+  return false
+}
+
+// omitExplicitUnavailable removes magpie's fallback entries that this account's
+// catalog explicitly marked unavailable (visible:false, disabled, denied …).
+function omitExplicitUnavailable(models, blocked) {
+  if (!models || typeof models !== "object" || !blocked || !blocked.size) return models
+  const out = {}
+  for (const [key, value] of Object.entries(models)) {
+    const hit =
+      explicitUnavailableMatches(blocked, key) ||
+      explicitUnavailableMatches(blocked, value?.id) ||
+      explicitUnavailableMatches(blocked, value?.apiId) ||
+      explicitUnavailableMatches(blocked, value?.api?.id) ||
+      explicitUnavailableMatches(blocked, value?.name)
+    if (!hit) out[key] = value
+  }
+  return out
+}
+
+function configModelOf(m) {
+  const id = publicModelId(m.id)
+  const apiId = m.apiId ?? upstreamModelId(m.id)
+  const limit = modelLimitOf(m.context, m.output)
+  const tag = modelTagOf(m.context, m.tag)
+  return {
+    id,
+    ...(apiId && apiId !== id ? { apiId } : {}),
+    name: publicModelName(m.id, m.name),
+    ...(limit ? { limit } : {}),
+    tool_call: true,
+    reasoning: !!m.reasoning,
+    attachment: !!m.images,
+    modalities: { input: m.images ? ["text", "image"] : ["text"], output: ["text"] },
+    free: !!m.free,
+    ...(m.rate !== undefined ? { rate: m.rate } : {}),
+    ...(m.rateWas !== undefined ? { rateWas: m.rateWas } : {}),
+    ...(tag ? { tag } : {}),
+  }
+}
+
 function configModels() {
-  return Object.fromEntries(
-    FALLBACK_MODELS.map((m) => [
-      publicModelId(m.id),
-      {
-        name: publicModelName(m.id, m.name),
-        limit: { context: m.context, output: m.output },
-        tool_call: true,
-        reasoning: !!m.reasoning,
-        attachment: !!m.images,
-        modalities: { input: m.images ? ["text", "image"] : ["text"], output: ["text"] },
-        free: !!m.free,
-        ...(m.rate !== undefined ? { rate: m.rate } : {}),
-        ...(m.rateWas !== undefined ? { rateWas: m.rateWas } : {}),
-      },
-    ]),
-  )
+  return Object.fromEntries(FALLBACK_MODELS.map((m) => [publicModelId(m.id), configModelOf(m)]))
 }
 
 function runtimeModel(provider, m) {
   const id = publicModelId(m.id)
   const apiId = m.apiId ?? upstreamModelId(m.id)
+  const limit = modelLimitOf(m.context, m.output)
+  const tag = modelTagOf(m.context, m.tag)
   return {
     id,
     providerID: provider.id,
@@ -1168,7 +1904,7 @@ function runtimeModel(provider, m) {
     headers: {},
     options: {},
     cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
-    limit: { context: m.context ?? 0, output: m.output ?? 0 },
+    ...(limit ? { limit } : {}),
     capabilities: {
       temperature: true,
       reasoning: !!m.reasoning,
@@ -1183,6 +1919,7 @@ function runtimeModel(provider, m) {
     free: !!m.free,
     ...(m.rate !== undefined ? { rate: m.rate } : {}),
     ...(m.rateWas !== undefined ? { rateWas: m.rateWas } : {}),
+    ...(tag ? { tag } : {}),
   }
 }
 
@@ -1252,29 +1989,25 @@ async function restrictedAnswer(res, signInState, secret) {
 
 // ---- Response model echo & SSE -------------------------------------------------
 //
-// Only known upstream spellings are rewritten, always to the catalog's public
-// id: magpie sends api.id (the vendor's upstream id) as body.model, so the
-// target is normalized with echoModelId (e.g. sn-deepseek-v4-1-flash-1214 ->
-// deepseek-v4.1-flash-1214) and neither the response echo nor usage's served
-// name records the raw upstream id. Recognised labels:
-//   - an equivalent echo (case, surrounding spaces, provider prefix);
-//   - a space-name slot label ("raccoon"/"default"/"auto");
-//   - another known name of the same catalog model (its id vs display name,
-//     public slug vs old sn- alias, e.g. sn-glm-5-3 <-> GLM-5-3).
-// Any other upstream value is passed through untouched, so a real model swap
-// stays visible to magpie's swapped-model detection.
+// The response `model` (and therefore magpie's usage `served`) is always the
+// public id of the model the request asked for. Magpie sends api.id (the
+// vendor's upstream id) as body.model, so the target is normalized with
+// echoModelId (e.g. sn-deepseek-v4-1-flash-1214 -> deepseek-v4.1-flash-1214);
+// whatever raw/alias/display spelling the upstream sends back is rewritten to
+// that target, so no upstream raw id leaks and magpie does not mistake the
+// echo for a model switch. Unknown request ids come back as requested.
 const ECHO_SLOT_LABELS = new Set(["raccoon", "default", "auto"])
 
 function bareModelName(value) {
   return bareModelId(value)
 }
 
-// normalizedModel folds the public slug and the old sn- alias to one key, so
-// an echo in either spelling is recognised as the same model.
+// normalizedModel folds a public slug, display name or old sn- alias (and the
+// -p build suffix, case, provider prefix) to one key.
 function normalizedModel(value) {
   const bare = bareModelName(value)
   if (!bare) return ""
-  return publicModelId(bare).toLowerCase()
+  return publicModelId(bare).toLowerCase().replace(/-p$/, "")
 }
 
 function modelEntryMatches(entry, wanted) {
@@ -1288,25 +2021,9 @@ function modelEntryMatches(entry, wanted) {
 function servedEchoModelFor(value, requestedModel, knownModels = FALLBACK_MODELS) {
   if (typeof value !== "string" || !value.trim()) return null
   if (typeof requestedModel !== "string" || !requestedModel.trim()) return null
-  // Always echo the catalog public id: the host may pass the upstream api.id
-  // as body.model, and that raw spelling must never be served back or recorded
-  // as the served model.
-  const target = echoModelId(requestedModel) || requestedModel
-  if (value === target) return null
-  const v = normalizedModel(value)
-  const r = normalizedModel(target)
-  if (!v || !r) return null
-  if (v === r) return target
-  if (ECHO_SLOT_LABELS.has(v)) return target
-  // The remapped models also match by their public display name and both ids,
-  // with or without the catalog loaded.
-  const rInfo = publicModelInfo(target)
-  const vInfo = publicModelInfo(value)
-  if (rInfo && (vInfo?.upstream === rInfo.upstream || v === normalizedModel(rInfo.name))) return target
-  if (vInfo && r === normalizedModel(vInfo.name)) return target
-  const entry = (Array.isArray(knownModels) ? knownModels : []).find((m) => modelEntryMatches(m, target))
-  if (entry && (normalizedModel(entry.id) === v || normalizedModel(entry.name) === v || (entry.apiId && normalizedModel(entry.apiId) === v))) return target
-  return null
+  const target = echoModelId(requestedModel) || requestedModel.trim()
+  if (!target || value === target) return null
+  return target
 }
 
 // reasoning_content and reasoning are two spellings of the same text. Upstream
@@ -1406,6 +2123,30 @@ function sseTimeoutMessage(ms, firstChunk) {
     : `商汤小浣熊流式响应空闲超时（${timeoutSpan(ms)} 没有新数据）`
 }
 
+// streamReadWithTimeout bounds one upstream body read: the first chunk by
+// firstChunkMs and every later read by idleMs (0 disables the bound).
+async function streamReadWithTimeout(reader, ms, firstChunk) {
+  if (!(ms > 0)) return reader.read()
+  let timer
+  try {
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ timedOut: true }), ms)
+    })
+    const result = await Promise.race([reader.read(), timeout])
+    if (result?.timedOut) {
+      const err = new Error(sseTimeoutMessage(ms, firstChunk))
+      err.name = "TimeoutError"
+      err.code = firstChunk ? "stream_first_chunk_timeout" : "stream_idle_timeout"
+      err.ms = ms
+      err.firstChunk = firstChunk
+      throw err
+    }
+    return result
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 // transformSseStream is line-preserving: split lines are buffered across
 // chunks, LF/CRLF and blank lines stay as they were, a missing data: [DONE] is
 // appended at EOF, reading stops and the upstream reader is cancelled right
@@ -1464,28 +2205,7 @@ function transformSseStream(body, transformLine, { ensureDone = true, idleMs = 0
     } catch {}
   }
 
-  const readChunk = async (isFirst) => {
-    const ms = isFirst ? firstChunkMs : idleMs
-    if (!(ms > 0)) return reader.read()
-    let timer
-    try {
-      const timeout = new Promise((resolve) => {
-        timer = setTimeout(() => resolve({ timedOut: true }), ms)
-      })
-      const result = await Promise.race([reader.read(), timeout])
-      if (result?.timedOut) {
-        const err = new Error(sseTimeoutMessage(ms, isFirst))
-        err.name = "TimeoutError"
-        err.code = isFirst ? "stream_first_chunk_timeout" : "stream_idle_timeout"
-        err.ms = ms
-        err.firstChunk = isFirst
-        throw err
-      }
-      return result
-    } finally {
-      clearTimeout(timer)
-    }
-  }
+  const readChunk = (isFirst) => streamReadWithTimeout(reader, isFirst ? firstChunkMs : idleMs, isFirst)
 
   return new ReadableStream({
     async pull(controller) {
@@ -1583,6 +2303,237 @@ function transformSseStream(body, transformLine, { ensureDone = true, idleMs = 0
   })
 }
 
+const SSE_BODY_PREFIXES = ["data:", "event:", "id:", "retry:", ":"]
+
+function isJsonObjectText(payload) {
+  try {
+    const parsed = JSON.parse(payload)
+    return parsed !== null && typeof parsed === "object"
+  } catch {
+    return false
+  }
+}
+
+// sniffBodyKind decides from the body's own bytes whether a response with no
+// / text-plain content-type is JSON, SSE or other text. A body only counts as
+// SSE when it actually carries a parseable JSON data event or data: [DONE];
+// text that merely starts with ":" / "id:" / "event:" / "retry:" / "data:" is
+// plain text, so it is passed through untouched and never gets a [DONE].
+// A chunk made only of SSE framing lines (comments, event/id/retry, blanks)
+// stays pending even when it ends on a newline: the next chunk may still carry
+// the data event. EOF turns "incomplete" into plain text pass-through.
+// It never guesses from the request's stream flag.
+function sniffBodyKind(text) {
+  const raw = String(text ?? "").replace(/^﻿/, "")
+  const head = raw.trimStart()
+  if (!head) return "empty"
+  if (head.startsWith("{") || head.startsWith("[")) return "json"
+  const lines = raw.split("\n")
+  let pending = false
+  let framingOnly = true
+  for (let i = 0; i < lines.length; i++) {
+    const terminated = i < lines.length - 1
+    let line = lines[i]
+    if (terminated) {
+      if (line.endsWith("\r")) line = line.slice(0, -1)
+    } else {
+      line = line.replace(/\r$/, "")
+    }
+    if (i === 0) line = line.trimStart()
+    if (!line) continue
+    if (line.startsWith("data:")) {
+      framingOnly = false
+      const payload = line.slice(5).trim()
+      if (payload === "[DONE]" || (payload && isJsonObjectText(payload))) return "sse"
+      if (!terminated) {
+        // A truncated JSON object/array or [DONE] tail can still become a
+        // valid data event once the next chunk arrives; anything else is
+        // already plain text.
+        if (!payload || payload.startsWith("{") || payload.startsWith("[") || "[DONE]".startsWith(payload)) pending = true
+      }
+      continue
+    }
+    if (SSE_BODY_PREFIXES.some((prefix) => line.startsWith(prefix))) {
+      if (!terminated) pending = true
+      continue
+    }
+    if (!terminated && SSE_BODY_PREFIXES.some((prefix) => prefix.startsWith(line))) {
+      pending = true
+      continue
+    }
+    framingOnly = false
+  }
+  if (pending || framingOnly) return "incomplete"
+  return "text"
+}
+
+function sseErrorFrameText(err) {
+  const frame = {
+    error: {
+      message: err?.message ?? "流式响应超时",
+      type: "upstream_error",
+      code: err?.code || "stream_idle_timeout",
+      status: 504,
+    },
+  }
+  return `data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n`
+}
+
+function prependBodyStream(reader, chunks, onDone = null) {
+  let index = 0
+  let finished = false
+  const finish = () => {
+    if (finished) return
+    finished = true
+    try {
+      onDone?.()
+    } catch {}
+  }
+  return new ReadableStream({
+    async pull(controller) {
+      if (index < chunks.length) {
+        controller.enqueue(chunks[index++])
+        return
+      }
+      try {
+        const { done, value } = await reader.read()
+        if (done) {
+          finish()
+          controller.close()
+          return
+        }
+        if (value) controller.enqueue(value)
+      } catch (err) {
+        finish()
+        controller.error(err)
+      }
+    },
+    cancel(reason) {
+      finish()
+      try {
+        return reader.cancel(reason)
+      } catch {}
+      return undefined
+    },
+  })
+}
+
+function concatBodyChunks(chunks) {
+  let total = 0
+  for (const chunk of chunks) total += chunk.length
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.length
+  }
+  return out
+}
+
+// rewriteAmbiguousBody handles content-type that is absent or text/plain: the
+// actual bytes decide. JSON is rewritten and declared application/json; SSE is
+// declared text/event-stream and line-rewritten; any other text is passed
+// through byte-for-byte with its original headers, no [DONE], and no forced
+// JSON/SSE declaration.
+async function rewriteAmbiguousBody(res, headers, requestedModel, knownModels, opts) {
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  const chunks = []
+  let text = ""
+  let kind = "empty"
+  const firstChunkMs = opts.firstChunkMs ?? 0
+  const idleMs = opts.idleMs ?? 0
+  const isTimeoutError = (err) =>
+    err?.name === "TimeoutError" || err?.code === "stream_idle_timeout" || err?.code === "stream_first_chunk_timeout"
+  const timeoutResponse = async (err) => {
+    try {
+      await reader.cancel()
+    } catch {}
+    try {
+      opts.onDone?.()
+    } catch {}
+    headers.delete("content-length")
+    headers.delete("content-encoding")
+    headers.set("content-type", "text/event-stream; charset=utf-8")
+    return new Response(sseErrorFrameText(err), { status: res.status, statusText: res.statusText, headers })
+  }
+  let firstRead = true
+  try {
+    for (;;) {
+      const { done, value } = await streamReadWithTimeout(reader, firstRead ? firstChunkMs : idleMs, firstRead)
+      if (done) break
+      if (value && value.length) {
+        firstRead = false
+        chunks.push(value)
+        text += decoder.decode(value, { stream: true })
+      }
+      kind = sniffBodyKind(text)
+      if (kind !== "empty" && kind !== "incomplete") break
+    }
+  } catch (err) {
+    if (isTimeoutError(err)) return await timeoutResponse(err)
+    try {
+      opts.onDone?.()
+    } catch {}
+    return new Response(null, { status: res.status, statusText: res.statusText, headers })
+  }
+  if (kind === "empty" || kind === "incomplete") kind = "text"
+  if (kind === "json") {
+    try {
+      for (;;) {
+        const { done, value } = await streamReadWithTimeout(reader, idleMs, false)
+        if (done) break
+        if (value && value.length) {
+          chunks.push(value)
+          text += decoder.decode(value, { stream: true })
+        }
+      }
+      text += decoder.decode()
+    } catch (err) {
+      if (isTimeoutError(err)) return await timeoutResponse(err)
+      try {
+        opts.onDone?.()
+      } catch {}
+      return new Response(null, { status: res.status, statusText: res.statusText, headers })
+    }
+    const jsonText = text.replace(/^﻿/, "")
+    let parsed = null
+    try {
+      parsed = JSON.parse(jsonText)
+    } catch {}
+    if (parsed && typeof parsed === "object") {
+      try {
+        opts.onDone?.()
+      } catch {}
+      const next = rewriteResponseJsonText(jsonText, requestedModel, knownModels)
+      headers.delete("content-length")
+      headers.delete("content-encoding")
+      headers.set("content-type", "application/json; charset=utf-8")
+      return new Response(next, { status: res.status, statusText: res.statusText, headers })
+    }
+    // Looks JSON-ish but is not valid JSON: pass the original bytes through.
+    try {
+      opts.onDone?.()
+    } catch {}
+    return new Response(concatBodyChunks(chunks), { status: res.status, statusText: res.statusText, headers })
+  }
+  if (kind === "sse") {
+    const source = prependBodyStream(reader, chunks)
+    const stream = transformSseStream(source, (line) => rewriteSseDataLine(line, requestedModel, knownModels), {
+      ensureDone: true,
+      idleMs: opts.idleMs ?? 0,
+      firstChunkMs: opts.firstChunkMs ?? 0,
+      onDone: opts.onDone,
+    })
+    headers.delete("content-length")
+    headers.delete("content-encoding")
+    headers.set("content-type", "text/event-stream; charset=utf-8")
+    return new Response(stream, { status: res.status, statusText: res.statusText, headers })
+  }
+  const source = prependBodyStream(reader, chunks, opts.onDone)
+  return new Response(source, { status: res.status, statusText: res.statusText, headers })
+}
+
 function rewriteSseModel(res, requestedModel, signInHeader, opts = {}) {
   const headers = new Headers(res.headers)
   if (signInHeader) headers.set("X-Magpie-Sign-In", signInHeader)
@@ -1591,7 +2542,24 @@ function rewriteSseModel(res, requestedModel, signInHeader, opts = {}) {
   if (!(res.status >= 200 && res.status < 300)) return passThrough()
   const ct = (headers.get("content-type") || "").toLowerCase()
   const knownModels = opts.knownModels ?? FALLBACK_MODELS
-  if (ct.includes("application/json")) {
+  const declaredJson = ct.includes("json")
+  const declaredSse = ct.includes("event-stream")
+  const ambiguousText = !ct || ct.includes("text/plain")
+  // A declared type wins. Missing / text/plain content-type is never decided
+  // by the request's stream flag: the actual body is sniffed so a JSON or
+  // plain-text answer stays intact and the response declaration matches it.
+  if (declaredSse) {
+    const stream = transformSseStream(res.body, (line) => rewriteSseDataLine(line, requestedModel, knownModels), {
+      ensureDone: true,
+      idleMs: opts.idleMs ?? 0,
+      firstChunkMs: opts.firstChunkMs ?? 0,
+      onDone: opts.onDone,
+    })
+    headers.delete("content-length")
+    headers.delete("content-encoding")
+    return new Response(stream, { status: res.status, statusText: res.statusText, headers })
+  }
+  if (declaredJson) {
     return (async () => {
       let text
       try {
@@ -1609,16 +2577,8 @@ function rewriteSseModel(res, requestedModel, signInHeader, opts = {}) {
       return new Response(next, { status: res.status, statusText: res.statusText, headers })
     })()
   }
-  if (!ct.includes("text/event-stream")) return passThrough()
-  const stream = transformSseStream(res.body, (line) => rewriteSseDataLine(line, requestedModel, knownModels), {
-    ensureDone: true,
-    idleMs: opts.idleMs ?? 0,
-    firstChunkMs: opts.firstChunkMs ?? 0,
-    onDone: opts.onDone,
-  })
-  headers.delete("content-length")
-  headers.delete("content-encoding")
-  return new Response(stream, { status: res.status, statusText: res.statusText, headers })
+  if (ambiguousText) return rewriteAmbiguousBody(res, headers, requestedModel, knownModels, opts)
+  return passThrough()
 }
 
 // ---- Error classification, cooldown & redaction ------------------------------
@@ -3295,6 +4255,25 @@ function turnOf(session, body) {
   return `${session}-turn-${users.length}`
 }
 
+// isDelistedModel recognises a retired model under every spelling a saved
+// config may carry: vendor raw id, public slug (glm-5.3 / sensenova-6.8-flash
+// and punctuation variants), -p build suffix, display name or slot alias.
+function isDelistedModel(value) {
+  const raw = String(value ?? "").trim()
+  if (!raw) return false
+  if (DELISTED_MODEL_IDS.has(raw.toLowerCase())) return true
+  const pub = publicModelId(raw)
+  if (pub && DELISTED_MODEL_IDS.has(pub.toLowerCase())) return true
+  const up = upstreamModelId(raw)
+  if (up && DELISTED_MODEL_IDS.has(up.toLowerCase())) return true
+  const norm = normalizedModel(raw)
+  if (!norm) return false
+  for (const dead of DELISTED_MODEL_IDS) {
+    if (normalizedModel(dead) === norm) return true
+  }
+  return false
+}
+
 // ---- Plugin export ----------------------------------------------------------
 
 export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
@@ -3317,37 +4296,81 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
     config: async (config) => {
       config.provider ??= {}
       const was = config.provider[PROVIDER_ID] ?? {}
+      const base = configModels()
+      const merged = { ...base }
+      for (const [key, value] of Object.entries(was.models ?? {})) {
+        const pub = publicModelId(key)
+        const prev = value && typeof value === "object" && !Array.isArray(value) ? { ...value } : {}
+        if (isDelistedModel(key) || isDelistedModel(pub) || isDelistedModel(prev.id) || isDelistedModel(prev.apiId)) continue
+        const fixed = base[pub]
+        if (fixed) {
+          const next = { ...prev, ...fixed, id: pub }
+          // Fixed metadata owns limit/tag: drop any old values the fixed entry
+          // does not carry (e.g. a stale 200000/64000 limit on glm-5.4).
+          if (fixed.limit) next.limit = { ...fixed.limit }
+          else delete next.limit
+          if (fixed.tag) next.tag = fixed.tag
+          else delete next.tag
+          merged[pub] = next
+        } else {
+          const next = { ...prev }
+          const rawContext = next.limit?.context
+          const limit = {}
+          const ctx = limitContextOf(rawContext)
+          const out = positiveIntOf(next.limit?.output)
+          if (ctx !== undefined) limit.context = ctx
+          if (out !== undefined) limit.output = out
+          if (Object.keys(limit).length) next.limit = limit
+          else delete next.limit
+          const tag = modelTagOf(rawContext, next.tag)
+          if (tag) next.tag = tag
+          else delete next.tag
+          if (pub !== key) next.id = pub
+          merged[pub] = next
+        }
+      }
       config.provider[PROVIDER_ID] = {
         name: PROVIDER_NAME,
         npm: NPM,
         api: llmBase(),
         ...was,
-        models: { ...configModels(), ...(was.models ?? {}) },
+        models: merged,
       }
     },
     provider: {
       id: PROVIDER_ID,
       async models(provider, { auth } = {}) {
+        let token = ""
         try {
-          let token = ""
           if (auth?.type === "oauth" && (auth.access || auth.source === "desktop")) {
             const { a } = await currentAuth(client, auth)
             token = a.access
           }
+          // No anonymous catalog read: a generic unauthenticated catalog is
+          // not this account's plan.
+          if (!stripBearer(token)) return fellBack(provider.models)
           const ms = await fetchLiveModels(token)
-          if (!ms.length) return fellBack(provider.models)
+          if (!ms.length) {
+            const blocked = explicitUnavailableKeysOf(ms)
+            return fellBack(blocked ? omitExplicitUnavailable(provider.models, blocked) : provider.models)
+          }
           const stale = isStaleCatalog(ms)
           return Object.fromEntries(ms.map((m) => [publicModelId(m.id), stale ? { ...runtimeModel(provider, m), stale: true } : runtimeModel(provider, m)]))
         } catch {
-          // keep the last-good catalog before falling back to magpie's list:
-          // the defaults aren't this account's plan and may lack paid models
+          // keep this account's last-good catalog before falling back to
+          // magpie's list: the defaults aren't this account's plan and may
+          // lack paid models, and another account's catalog must not leak
           const base = llmBase()
-          if (catalogCache.models && catalogCache.origin === base) {
+          const fallbackToken = stripBearer(token || auth?.access || "")
+          const entry = fallbackToken ? catalogEntryFor(fallbackToken) : null
+          const lastGood = entry && entry.origin === base && Array.isArray(entry.models) ? entry.models : null
+          if (lastGood && lastGood.length) {
             return Object.fromEntries(
-              markStale(catalogCache.models).map((m) => [publicModelId(m.id), { ...runtimeModel(provider, m), stale: true }]),
+              markStale(lastGood).map((m) => [publicModelId(m.id), { ...runtimeModel(provider, m), stale: true }]),
             )
           }
-          return fellBack(provider.models)
+          const blocked = explicitUnavailableKeysOf(lastGood) || explicitUnavailableKeysOf(entry?.models)
+          return fellBack(blocked ? omitExplicitUnavailable(provider.models, blocked) : provider.models)
         }
       },
     },
@@ -3456,11 +4479,29 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
             const coolingMs = accountCooldownRemaining(cooldownKey)
             if (coolingMs > 0) return accountCooldownResponse(coolingMs, didRenew ? "renewed" : "kept")
 
-            // The levels a model takes come from the catalog. Warm it here, and
-            // again when the base URL changed, so a request that arrives before
-            // any model listing still gets levelled.
+            // The levels a model takes come from this account's catalog. Warm
+            // it here, and again when the base URL changed, so a request that
+            // arrives before any model listing still gets levelled.
             await warmCatalog(a.access)
-            const thinking = thinkingOf(requestedModel)
+            const warmedModels = catalogModelsFor(a.access)
+            if (requestedModel && warmedModels) {
+              const blocked = warmedModels[CATALOG_EXPLICIT_UNAVAILABLE]
+              if (blocked && blocked.size) {
+                const keys = [String(requestedModel).trim().toLowerCase(), normalizedModel(requestedModel)]
+                if (keys.some((key) => key && blocked.has(key))) {
+                  return jsonErrorResponse(
+                    403,
+                    {
+                      message: "当前请求的模型在账号目录中已禁用或不可用，已在本地拦截（未向上游发送请求）",
+                      type: "permission_error",
+                      code: "raccoon_model_unavailable",
+                    },
+                    { "X-Magpie-Sign-In": didRenew ? "renewed" : "kept" },
+                  )
+                }
+              }
+            }
+            const thinking = warmedModels ? thinkingOf(requestedModel, warmedModels) : null
             if (thinking) {
               const levelled = applyThinkingLevel(bodyText, thinking)
               if (levelled) bodyText = levelled
@@ -3575,8 +4616,9 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
             return rewriteSseModel(res, echoModel || requestedModel, signInState, {
               idleMs,
               firstChunkMs,
-              knownModels: catalogCache.models ?? FALLBACK_MODELS,
+              knownModels: catalogModelsFor(a.access) ?? warmedModels ?? FALLBACK_MODELS,
               onDone: streamCleanup ?? undefined,
+              stream: isStream,
             })
           },
         }
@@ -3720,6 +4762,7 @@ export const _internal = {
   rewriteSseModel,
   fetchLiveModels,
   warmCatalog,
+  catalogAccountKey,
   fellBack,
   catalogState,
   resetCatalogState,
@@ -3727,21 +4770,39 @@ export const _internal = {
   markStale,
   configModels,
   runtimeModel,
+  configModelOf,
   FALLBACK_MODELS,
+  DELISTED_MODEL_IDS,
+  isDelistedModel,
   MODEL_PUBLIC_IDS,
   MODEL_PUBLIC_NAMES,
+  ONE_MILLION,
+  MODEL_TAG_MAX,
+  positiveIntOf,
+  limitContextOf,
+  contextTagFor,
+  stripOldContextTag,
+  modelTagOf,
+  modelLimitOf,
+  accountPlanOf,
+  normalizeCatalogAccount,
+  entryUnavailable,
+  planAllows,
+  catalogHasPlanFields,
   publicModelId,
   upstreamModelId,
   requestModelRemap,
   publicModelName,
   publicModelInfo,
   echoModelId,
+  normalizedModel,
   servedEchoModelFor,
   rewriteResponseJsonText,
   rewriteSseDataLine,
   patchResponsePayload,
   syncReasoningPayload,
   transformSseStream,
+  sniffBodyKind,
   isDoneLine,
   classifyUpstreamError,
   classifyThrownError,

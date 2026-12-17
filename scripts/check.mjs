@@ -4,11 +4,13 @@
 import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync, readdirSync } from "node:fs"
 import path from "node:path"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..")
 const read = (rel) => readFileSync(path.join(ROOT, rel), "utf8")
 const exists = (rel) => existsSync(path.join(ROOT, rel))
+const plugin = await import(pathToFileURL(path.join(ROOT, "index.mjs")).href)
+const I = plugin._internal
 
 let failed = 0
 const pass = (title) => console.log(`PASS ${title}`)
@@ -92,6 +94,17 @@ check("旧 claim-page 标记与新行为标记都在 index.mjs", () => {
     "redactText",
     "MODEL_PUBLIC_IDS",
     "MODEL_PUBLIC_NAMES",
+    "ONE_MILLION",
+    "MODEL_TAG_MAX",
+    "DELISTED_MODEL_IDS",
+    "function limitContextOf",
+    "function contextTagFor",
+    "function modelTagOf",
+    "function modelLimitOf",
+    "function entryUnavailable",
+    "function planAllows",
+    "function accountPlanOf",
+    "function catalogHasPlanFields",
     "function publicModelId",
     "function upstreamModelId",
     "function requestModelRemap",
@@ -125,9 +138,41 @@ check("非测试文件里没有真实凭据、完整手机号或明文日志", (
 
 check("README 写明了测试命令、超时/开关环境变量与已知限制", () => {
   const text = read("README.md")
-  const need = ["node --test", "node scripts/check.mjs", "RACCOON_STREAM_FIRST_MS", "RACCOON_STREAM_IDLE_MS", "RACCOON_CLAIM_PAGE_AUTO_OPEN", "RACCOON_AUTO_CLAIM", "RACCOON_CAPTCHA_BROWSER", "RACCOON_AUTO_CLAIM_TIMEOUT_MS", "deepseek-v4.1-flash-1214", "kimi-k3.1-pro", "已知限制"]
+  const need = ["node --test", "node scripts/check.mjs", "RACCOON_STREAM_FIRST_MS", "RACCOON_STREAM_IDLE_MS", "RACCOON_CLAIM_PAGE_AUTO_OPEN", "RACCOON_AUTO_CLAIM", "RACCOON_CAPTCHA_BROWSER", "RACCOON_AUTO_CLAIM_TIMEOUT_MS", "deepseek-v4.1-flash-1214", "kimi-k3.1-pro", "raccoon-work", "180K", "262K", "1M", "权限", "回显", "已知限制"]
   const missing = need.filter((word) => !text.includes(word))
   return missing.length ? `README 缺少 ${missing.join(", ")}` : ""
+})
+
+check("模型元数据：公开 id 含于显示名、1M 归一、<1M tag ≤16 字、无已下线兜底", () => {
+  const idKey = (v) => String(v ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "")
+  for (const [raw, pub] of Object.entries(I.MODEL_PUBLIC_IDS)) {
+    const name = I.MODEL_PUBLIC_NAMES[raw]
+    if (!name) return `${raw} 缺少显示名`
+    if (!idKey(name).includes(idKey(pub))) return `${raw} 的显示名 ${name} 不含公开 id ${pub}`
+    if (name.toLowerCase().includes(raw.toLowerCase())) return `${raw} 的显示名泄漏 raw id`
+  }
+  const ids = new Set(I.FALLBACK_MODELS.map((m) => m.id))
+  for (const dead of ["raccoon-8c4485", "sn-kimi-k3", "sn-deepseek-v4-1-flash", "sn-glm-5-3", "sn-sensenova-6-8-flash"]) {
+    if (ids.has(dead)) return `兜底目录仍含已下线 ${dead}`
+  }
+  const sample = I.parseCatalog({
+    categories: [
+      {
+        models: [
+          { name: "sn-x1", context_window: 1048576, max_tokens: 100000 },
+          { name: "sn-x2", context_window: 180000, max_tokens: 80000 },
+        ],
+      },
+    ],
+  })
+  const big = I.runtimeModel({ id: "raccoon" }, sample[0])
+  if (big.limit?.context !== 1000000) return `1,048,576 未归一为 1,000,000（实际 ${big.limit?.context}）`
+  const small = I.runtimeModel({ id: "raccoon" }, sample[1])
+  if (small.limit?.context !== 180000 || small.tag !== "180K") return `180,000 的 limit/tag 不对（${small.limit?.context}/${small.tag}）`
+  if (String(small.tag ?? "").length > 16) return "tag 超过 16 字"
+  const missing = I.runtimeModel({ id: "raccoon" }, I.parseCatalog({ categories: [{ models: [{ name: "sn-x3" }] }] })[0])
+  if ("limit" in missing) return "缺 context/output 时仍写了 limit"
+  return ""
 })
 
 check("测试套件通过且 0 失败、至少 40 项", () => {

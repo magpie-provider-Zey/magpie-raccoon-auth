@@ -21,8 +21,20 @@
   - `performCheckIn` 在 `claimable` 时先尝试 `autoClaimToday`，关闭或失败回落到可见领取页 `captchaCheckIn`（仍如实回报 `captcha`）；环境变量 `RACCOON_AUTO_CLAIM`、`RACCOON_CAPTCHA_BROWSER`、`RACCOON_AUTO_CLAIM_TIMEOUT_MS`
   - 新增 `tests/auto-claim.test.mjs`（6 项）；`package.json.files` 纳入 `auto-claim.mjs`
 - 2026-12-17 第六轮（响应 model 回显归一为目录公开 id）：
-  - 新增 `echoModelId`，`servedEchoModelFor` 与 loader 传给 `rewriteSseModel` 的目标统一为目录公开 id；即使宿主传入 `api.id`（上游 `sn-` id），响应 `model` 与 magpie `served` 也写公开 slug，不记录上游原始 id；真正不同的模型仍透传
-  - 更新 `tests/model-ids.test.mjs`、`tests/echo-sse.test.mjs`，`node --test` 共 118 项
+  - 新增 `echoModelId`，`servedEchoModelFor` 与 loader 传给 `rewriteSseModel` 的目标统一为目录公开 id；即使宿主传入 `api.id`（上游 `sn-` id），响应 `model` 与 magpie `served` 也写公开 slug，不记录上游原始 id
+  - 更新 `tests/model-ids.test.mjs`、`tests/echo-sse.test.mjs`
+- 2026-12-17 第七轮（上下文 1M/K tag、账号可用过滤、全目录公开 id 与回显统一）：
+  - `limit.context` 对 `>= 1,000,000` 统一为 `1,000,000`，`< 1,000,000` 保留真实值并写 `tag` `Math.round(context/1000)+"K"`，已有 tag 合并 ≤16 字；移除 `context_window` / `max_tokens` 缺失时的 200,000 / 64,000 猜测与 `opencode2.mjs` 的 128000 / 8192 猜测
+  - 目录解析移除默认模型追加、不请求匿名目录；按 `visible` / `hidden` / `available` / `permission` / `status` / `plan` / `pro_only` 字段与 `entitlement_info` 套餐过滤，过滤为空回退完整目录
+  - `FALLBACK_MODELS` 刷新为当前 13 个模型并移除已下线 id；`config` 钩子迁移旧 raw id 配置、重算 limit/tag、移除已下线键
+  - `MODEL_PUBLIC_IDS` / `MODEL_PUBLIC_NAMES` 覆盖全部目录模型（含旧 `sn-glm-5-3`、`sn-sensenova-6-8-flash`）；响应 `model` 流式 / 非流式一律改写为请求的公开模型 id，不泄漏 raw id
+  - 新增 `tests/model-limits-availability.test.mjs`；`node --test` 共 130 项；`scripts/check.mjs` 增加模型元数据检查
+- 2026-12-18 第八轮（第二轮复核修复）：
+  - `permissionDenied` 数组显式拒绝值与 `planAllows` 词表外方案值修正，`permission: "free"/"all"` 不再误判为拒绝
+  - 目录缓存、并发 single-flight 与 warm 退避按账号哈希身份隔离（不含明文凭据）；`config` fixed 分支删除旧 limit/tag
+  - `modelTagOf` 先剥离旧上下文 tag（含 1M），截断不拆代理对；`rewriteSseModel` 缺失 content-type 时按实际 body 输出一致的响应声明
+  - `FALLBACK_MODELS` / README 对齐 2026-12-15 实机快照（`sn-sensenova-6-8-flash-lite` 262,144 / 65,536、tag `262K`；`sn-glm-5-3-flash` `image: true`）
+  - `node --test` 共 135 项（`tests/model-limits-availability.test.mjs` 15 项、`tests/echo-sse.test.mjs` 22 项、`tests/catalog-resilience.test.mjs` 10 项）
 
 本仓库是给本机 magpie 使用的本地补丁集，不是上游官方发布版本；与 SenseTime / 小浣熊（`xiaohuanxiong.com`）没有隶属或合作关系，也未经其认可。私人仓库，请勿外传或公开分发。
 
@@ -39,7 +51,7 @@ opencode.mjs           OpenCode 旧入口
 opencode2.mjs          OpenCode 2.x 入口
 src/redact.mjs         凭据 / 手机号脱敏
 scripts/check.mjs      静态检查与测试守卫
-tests/*.test.mjs       8 个离线测试文件（118 项）
+tests/*.test.mjs       9 个离线测试文件（135 项）
 assets/icon.png        插件图标
 .github/workflows/test.yml  CI 语法检查与测试
 ```

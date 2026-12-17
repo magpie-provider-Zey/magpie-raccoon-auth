@@ -15,8 +15,8 @@ const catalogPayload = {
       {
         models: [
           {
-            name: "sn-glm-5-3",
-            display_name: "GLM-5-3",
+            name: "sn-test-model",
+            display_name: "Test-Model",
             context_window: 1000000,
             max_tokens: 100000,
             params: {
@@ -56,6 +56,7 @@ function setup() {
     models: I.parseCatalog(catalogPayload),
     at: Date.now(),
     lastGoodAt: Date.now(),
+    token: authOf().access,
   })
 }
 
@@ -108,7 +109,7 @@ async function makeLoader(auth, client = makeClient().client) {
   return { loader, plugin }
 }
 
-function chatRequest(model = "sn-glm-5-3", extra = {}) {
+function chatRequest(model = "sn-test-model", extra = {}) {
   return new Request(`${BASE}/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -127,7 +128,7 @@ test("loader: JSON chat rewrites known echo, double-writes reasoning and sends d
     assert.equal(String(url), `${BASE}/chat/completions`)
     chatCalls++
     seenHeaders = init.headers
-    return jsonResponse({ model: "GLM-5-3", choices: [{ message: { role: "assistant", content: "", reasoning_content: "think" } }] })
+    return jsonResponse({ model: "Test-Model", choices: [{ message: { role: "assistant", content: "", reasoning_content: "think" } }] })
   }
   try {
     const auth = authOf()
@@ -136,7 +137,7 @@ test("loader: JSON chat rewrites known echo, double-writes reasoning and sends d
     assert.equal(res.status, 200)
     assert.equal(res.headers.get("x-magpie-sign-in"), "kept")
     const body = await res.json()
-    assert.equal(body.model, "sn-glm-5-3")
+    assert.equal(body.model, "sn-test-model")
     assert.equal(body.choices[0].message.reasoning, "think")
     assert.equal(chatCalls, 1)
     assert.equal(seenHeaders.get("authorization"), "Bearer " + auth.access)
@@ -148,7 +149,7 @@ test("loader: JSON chat rewrites known echo, double-writes reasoning and sends d
   }
 })
 
-test("loader: unknown upstream model value passes through so a real swap is visible", async () => {
+test("loader: response model is rewritten to the requested public id even when upstream names another model", async () => {
   setup()
   globalThis.fetch = async () =>
     jsonResponse({ model: "mystery-model-99", choices: [{ message: { role: "assistant", content: "x" } }] })
@@ -156,7 +157,7 @@ test("loader: unknown upstream model value passes through so a real swap is visi
     const { loader } = await makeLoader(authOf())
     const res = await loader.fetch(chatRequest())
     const body = await res.json()
-    assert.equal(body.model, "mystery-model-99")
+    assert.equal(body.model, "sn-test-model")
     assert.equal(res.headers.get("x-magpie-sign-in"), "kept")
   } finally {
     restore()
@@ -171,7 +172,7 @@ test("loader: streaming SSE rewrites echo, double-writes reasoning and appends [
       new ReadableStream({
         start(controller) {
           controller.enqueue(
-            enc.encode('data: {"model":"GLM-5-3","choices":[{"delta":{"reasoning_content":"step"}}]}\n\n'),
+            enc.encode('data: {"model":"Test-Model","choices":[{"delta":{"reasoning_content":"step"}}]}\n\n'),
           )
           controller.close()
         },
@@ -180,11 +181,11 @@ test("loader: streaming SSE rewrites echo, double-writes reasoning and appends [
     )
   try {
     const { loader } = await makeLoader(authOf())
-    const res = await loader.fetch(chatRequest("sn-glm-5-3", { stream: true }))
+    const res = await loader.fetch(chatRequest("sn-test-model", { stream: true }))
     assert.equal(res.status, 200)
     assert.equal(res.headers.get("x-magpie-sign-in"), "kept")
     const text = await res.text()
-    assert.equal(text.includes('"model":"sn-glm-5-3"'), true)
+    assert.equal(text.includes('"model":"sn-test-model"'), true)
     assert.equal(text.includes('"reasoning":"step"'), true)
     assert.equal(text.trimEnd().endsWith("data: [DONE]"), true)
   } finally {
@@ -210,7 +211,7 @@ test("loader: 401 renews once, retries and reports X-Magpie-Sign-In: renewed", a
       return jsonResponse({ message: "登录已过期" }, 401)
     }
     assert.equal(init.headers.get("authorization"), "Bearer " + newAccess)
-    return jsonResponse({ model: "sn-glm-5-3", choices: [{ message: { content: "ok" } }] })
+    return jsonResponse({ model: "sn-test-model", choices: [{ message: { content: "ok" } }] })
   }
   try {
     const auth = authOf({ access: oldAccess, refresh: "refresh-1" })
@@ -412,17 +413,50 @@ test("loader: SSE idle timeout closes a stalled stream with an error frame and [
     new Response(
       new ReadableStream({
         start(controller) {
-          controller.enqueue(enc.encode('data: {"model":"sn-glm-5-3","choices":[{"delta":{"reasoning_content":"a"}}]}\n\n'))
+          controller.enqueue(enc.encode('data: {"model":"sn-test-model","choices":[{"delta":{"reasoning_content":"a"}}]}\n\n'))
         },
       }),
       { status: 200, headers: { "content-type": "text/event-stream" } },
     )
   try {
     const { loader } = await makeLoader(authOf())
-    const res = await loader.fetch(chatRequest("sn-glm-5-3", { stream: true }))
+    const res = await loader.fetch(chatRequest("sn-test-model", { stream: true }))
     assert.equal(res.status, 200)
     const text = await res.text()
     assert.equal(text.includes('"reasoning":"a"'), true)
+    assert.equal(text.includes("stream_idle_timeout"), true)
+    assert.equal(text.includes("空闲超时"), true)
+    assert.equal(text.trimEnd().endsWith("data: [DONE]"), true)
+  } finally {
+    restore()
+  }
+})
+
+test("loader: ambiguous missing-content-type body that hangs closes with an idle timeout error frame", async () => {
+  setup()
+  process.env.RACCOON_STREAM_IDLE_MS = "30"
+  process.env.RACCOON_STREAM_FIRST_MS = "2000"
+  const enc = new TextEncoder()
+  let sent = false
+  globalThis.fetch = async () =>
+    new Response(
+      new ReadableStream({
+        pull(controller) {
+          if (!sent) {
+            sent = true
+            controller.enqueue(enc.encode('{"model":"sn-test-model","choices":['))
+            return
+          }
+          return new Promise(() => {})
+        },
+      }),
+      { status: 200 },
+    )
+  try {
+    const { loader } = await makeLoader(authOf())
+    const res = await loader.fetch(chatRequest("sn-test-model", { stream: true }))
+    assert.equal(res.status, 200)
+    const text = await res.text()
     assert.equal(text.includes("stream_idle_timeout"), true)
     assert.equal(text.includes("空闲超时"), true)
     assert.equal(text.trimEnd().endsWith("data: [DONE]"), true)
@@ -442,7 +476,7 @@ test("loader: streaming first-byte timeout answers 504 with Chinese message", as
     })
   try {
     const { loader } = await makeLoader(authOf())
-    const res = await loader.fetch(chatRequest("sn-glm-5-3", { stream: true }))
+    const res = await loader.fetch(chatRequest("sn-test-model", { stream: true }))
     assert.equal(res.status, 504)
     assert.equal(res.headers.get("x-magpie-sign-in"), "kept")
     const body = await res.json()
@@ -466,7 +500,7 @@ test("loader: caller abort answers 499 request_aborted", async () => {
   try {
     const { loader } = await makeLoader(authOf())
     const ctrl = new AbortController()
-    const pending = loader.fetch(chatRequest("sn-glm-5-3", { stream: true }), { signal: ctrl.signal })
+    const pending = loader.fetch(chatRequest("sn-test-model", { stream: true }), { signal: ctrl.signal })
     setTimeout(() => ctrl.abort(), 10)
     const res = await pending
     assert.equal(res.status, 499)
