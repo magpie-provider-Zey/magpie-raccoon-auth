@@ -1,39 +1,84 @@
-# @magpie-community/opencode-raccoon-auth
+<div align="center">
 
-OpenCode & Magpie provider plugin for **SenseTime Raccoon (商汤小浣熊, `xiaohuanxiong.com`)**.
+<img src="assets/icon.png" width="112" alt="商汤小浣熊">
 
-## Features
+# 商汤小浣熊 for magpie
 
-- **Sign-in methods**:
-  1. Browser OAuth with automatic loopback return: confirm authorization in the browser; no desktop client or pasted code is needed.
-  2. Manual callback URL / token fallback (paste `office-raccoon://auth/callback?code=...`, or raw JWT `access_token` / JSON token pair).
-  3. Raccoon desktop live session reuse (strictly read-only, reading the `auth.json` the desktop app keeps — `<profile>/agent/config/auth.json` in current builds, where the profile is `~/Library/Application Support/office-raccoon` on macOS and `%USERPROFILE%\.office-raccoon` on Windows, and `~/.box-agent/config/auth.json` in older ones — without writing or spending desktop refresh tokens). A desktop seat keeps the token it was signed in with on its own record, so it is never answered with, and never reports, another account's credentials or credits; once its own token is refused or runs out it asks to be signed in again. The app's own refresh token is still never spent.
-  4. Phone + password sign-in signs in once with the platform's password endpoint and keeps only the access token; the password is not stored. Raccoon's password login returns no refresh token, so when that token expires, sign in again.
-- **Token renewal**: single-flight proactive refresh 5 minutes before expiration for browser logins.
-- **Dynamic model catalog & credit rates**: real-time synchronization from `/api/web/llm/v2/model_catalog` with context window, output limit, vision/reasoning tags, credit multipliers, and limited-free markers.
-- **Usage & allowances**: reports available credits, unexpired grant bills, daily expiration timestamps, and Pro/Free subscription plans. The **Daily pool** window (`daily_points`: 300 credits granted per day, each slice lasting 7 days) reads used / limit like every other window (`334 / 1,800`). Its limit is the face value of the unexpired daily grants in the income bills, so on a day whose grant isn't claimed yet it is six grants (1,800), not seven; when the bills can't account for the pool (unread, a full page, or `daily_points` over every live grant listed) it falls back to the vendor's 2,100. It carries the next expiry date with what will lapse then: what the soonest grant still holding credits holds, not its face value. The bills give no remainder, so spending is taken to draw on the grant that expires first, and the pool's balance sits in the grants that expire last; a grant spent to 0 is passed over. It is a detail (`aside`): once the pool is used up the account goes on spending its other credits, so the aggregate Credits window beside it is what routing judges the account by, and it carries the same next expiry, so the credits that lapse first are still spent first. When the bills can't settle the total, Credits is the balance itself. When `/points/v1/balance` answers 403 and the balance comes from `setting_info`, there is no `daily_points` there: the card then shows Credits alone.
-- **Daily credits claimed by hand** ([#2211](https://github.com/magpie-community/plugins/issues/2211)): from 2026-12-09 Raccoon no longer grants the daily credits on its own. They are claimed in Raccoon, before 24:00 Beijing time, behind a captcha (Aliyun): 「领取积分」 in the day's popup, or 「资源用量 › 积分明细 › 每日积分领取」 in the desktop client or on the web (`https://xiaohuanxiong.com/work`). The plugin never claims them, as it never answers a captcha. The check-in reads `daily_point_claim` from `setting_info`, as the desktop client does to open its popup: `claimable` reads **captcha**, with where to claim them, and `claimed` reads done. While they wait, magpie's Usage card has a **Claim daily credits** button ([#2290](https://github.com/magpie-community/plugins/issues/2290)): it opens `https://xiaohuanxiong.com/work` in your browser, where Raccoon's own page shows the claim card and runs its captcha under your sign-in there. The plugin sends nothing for it. The button goes once a `daily_grant` created today is in the bills, or the next day. An account whose credits aren't claimed by hand is checked in as below.
-- **Daily check-in & desktop onboarding grant**: supports Magpie automatic daily check-in (`+300` credits/day, where Raccoon still grants them on its own) and one-time desktop onboarding grant (`+3000` credits). The check-in calls `setting_info`, which the vendor's clients call on opening, and reads what came of it from the income bills: a grant bill that is new reads claimed, a `daily_grant` created today (Beijing day) reads done, and none today reads "今日每日积分未入账" (not done), asked again in 30 minutes. Bills that can't be read read failed, tried again later, never done (#1809). The bills are read from `/points/v2/bills` (`type=income`, page by page through `next_cursor`), where the vendor's desktop client reads them; `/points/v1/bills` answers 403 to oauth sign-ins and is only asked when v2 refuses (#1833).
-- **An account Raccoon restricted**: a chat refused with code `200109` (HTTP 429, "检测到异常调用或非官方客户端访问，账号已临时限制使用，限制将在几小时后自动解除，期间不支持提前恢复") goes back as a 429 in Raccoon's words with `resets_at` 3 hours on in the error and `Retry-After: 10800`, so magpie rests that account for 3 hours instead of asking it again a minute later (#1839). The restriction is Raccoon's and can't be lifted sooner from here. Any other 429 goes on as Raccoon said it.
-- **The desktop client's request headers** ([#2290](https://github.com/magpie-community/plugins/issues/2290)): a chat goes with the headers Raccoon's desktop client 1.3.0 sends its chats with (its bundled agent's openai-python 2.8.0: `User-Agent: AsyncOpenAI/Python 2.8.0` and the `X-Stainless-*` headers, and the client's `x-client-name`, `x-client-platform` (`desktop-macos-arm64`), `x-client-version` (`v1.3.0`), `x-client-os-version` and `x-client-channel: official`), and none of the host's or the agent's own (an agent's User-Agent, its SDK's headers).
-- **SSE model rewrite**: transparently rewrites internal upstream model names back to requested downstream models for client compatibility.
-- **Conversation and turn headers**: every chat request names its conversation (`X-RACCOON-Session-ID`) and turn (`X-RACCOON-Turn-ID`) the way the desktop client does. The session is the host's own when it names one; otherwise it is derived from the account and the conversation's first user message, so every turn of that conversation sends the same id.
-- **The card's name**: the account's own phone number (`138****8000`), read once per token from `/api/web/auth/v1/user_info` with the JWT the sign-in holds. `accountId` stays the account's identity (the JWT's `Raccoon-pu-<uuid>`, or the desktop app's name) — magpie keys the user's own name for the account, its proxy, model picks and a gateway key's list by it, so it never changes. The card shows usage's `user`, which is the phone once a sign-in or renewal has read it. A failed read changes nothing and never costs a sign-in.
+### 每日积分改手动领之后：四种登录方式、13 个模型按目录同步，领取页把验证码留给你自己点。
 
-## Thinking levels
+[![version](https://img.shields.io/badge/version-0.1.34-111111)](CHANGELOG.md)
+[![channel](https://img.shields.io/badge/channel-Raccoon%20web-2f81f7)](#通道)
+[![models](https://img.shields.io/badge/models-13-6ea8fe)](#模型目录)
+[![tests](https://img.shields.io/badge/tests-94%20pass-2ea44f)](tests)
+[![license](https://img.shields.io/badge/license-MIT-111111)](NOTICE.md)
 
-The vendor does not read OpenAI's `reasoning_effort`. It reads a private field,
-`raccoon_thinking_level`, whose values are `level_1` ... `level_5`, and **each model
-publishes only some of them** — `sn-qwen4-max` has `level_1/3/5`,
-`sn-sensenova-6-8-flash-lite` has `level_1/2/4/5`. The catalog says which
-(`params.raccoon_thinking`, with the vendor's own labels), and this plugin reads
-it from there rather than guessing.
+<sub>私人仓库 · 仅限受邀成员使用 · 基于 <code>magpie-community/plugins</code> packages/raccoon 0.1.34 · 维护 <a href="https://github.com/Zey0829">Zey0829</a></sub>
 
-An effort name maps to the level of the same number; a level the model does not
-publish rounds **up** to the next one it does, and only at the top does it fall
-back to the highest available:
+</div>
 
-| effort | level | 强度 |
+---
+
+> 非官方插件，与商汤科技 / 小浣熊（`xiaohuanxiong.com`）没有隶属或合作关系。
+> 私人仓库，请勿外传或公开分发。
+
+把 [magpie](https://usemagpie.ai)（同时兼容 OpenCode）接到商汤小浣熊（SenseTime Raccoon）。provider id 为 `raccoon`，包名 `@magpie-community/opencode-raccoon-auth`：聊天走小浣熊网页端同一套 OpenAI 兼容接口，模型目录实时同步，积分、签到与每日领取都按网页端行为对齐。
+
+## 通道
+
+- 入口基址：`https://xiaohuanxiong.com/api/web/llm/v2`，聊天走 `chat/completions`，模型目录走 `model_catalog`。可用 `RACCOON_MAIN_SITE_URL`、`RACCOON_LLM_BASE_URL`、`RACCOON_AUTH_API_BASE` 覆盖主站与接口地址。
+- 桌面客户端伪装：聊天请求带小浣熊桌面客户端 1.3.0 的请求头（客户端内置 openai-python 2.8.0 的 `User-Agent: AsyncOpenAI/Python 2.8.0` 与 `X-Stainless-*`，以及 `x-client-name`、`x-client-platform`、`x-client-version`、`x-client-os-version`、`x-client-channel: official`），不带宿主或 agent 自己的请求头。
+- 会话与轮次：每个聊天请求带 `X-RACCOON-Call-Kind: session_turn`、`X-RACCOON-Session-ID` 与 `X-RACCOON-Turn-ID`。宿主给了会话 id 时直接使用（`x-magpie-raccoon-session` 或宿主会话）；没有时由账号和首条用户消息派生，同一会话的每一轮使用同一个 id，轮次 id 每轮更新。
+- 响应回显：JSON/SSE 响应里的 `model` 只在等价回声（大小写、首尾空白、`raccoon/` 前缀）、已知槽位名（`raccoon` / `default` / `auto`）或同一目录模型的另一个已知名字（id 与显示名）时改回请求的模型；其它未知值（包括真实换模型）原样透传，不掩盖上游换模型。
+- SSE 与思考文本：非流式 JSON 与流式 delta/message 都做 `reasoning_content` ↔ `reasoning` 双写；SSE 逐行跨 chunk 保留 LF/CRLF 与空行，缺少 `data: [DONE]` 时在结尾补齐，见到 `[DONE]` 立即停止读取并取消上游 reader。
+- 流式超时：
+
+| 环境变量 | 默认 | 说明 |
+|---|---|---|
+| `RACCOON_STREAM_FIRST_MS` | `120000` | 响应头（首包）等待，以及流内首块等待 |
+| `RACCOON_STREAM_IDLE_MS` | `300000` | 流内块间空闲超时 |
+
+  没有整轮总时长上限，不会砍长回答；首包超时映射 504 `upstream_timeout`，流内超时补一条 `stream_first_chunk_timeout` / `stream_idle_timeout` 错误帧后以 `[DONE]` 结束。非流式请求不加这些超时。
+
+- 错误分类与冷却：
+
+| 上游结果 | 处理 |
+|---|---|
+| 401 登录失效 | 仅当确实无法续期（无 refresh、refresh 端点返回 4xx/expired、续期后的 token 仍被拒）才回 `X-Magpie-Sign-In: expired`；续期因 5xx/网络短暂失败保持 `kept`，不误删账号 |
+| 403 | 拆成 `raccoon_risk_control`（风控提示，记 10 分钟冷却）、`raccoon_content_filtered`（内容审核提示，不冷却）、`raccoon_permission_denied`（权限提示） |
+| 429 `200109` | 保留原 3 小时 `resets_at` 与 `Retry-After: 10800`，让 magpie 让账号休息 3 小时；不记本地短冷却 |
+| 其它 429 | 解析 `Retry-After`（秒数、`retry-after-ms` 或 HTTP 日期）并回写数字秒数；记本地账号冷却（默认 60 秒、封顶 30 分钟），冷却期内直接回 429 `account_cooldown`，不再向上游发请求 |
+| 5xx / 超时 / 取消 / 网络 | 5xx 保留状态并附中文提示；流式超时 504 `upstream_timeout`；调用方取消 499 `request_aborted`；其它网络错误 502 并附中文提示 |
+
+- 脱敏：`src/redact.mjs` 会掩盖 Bearer / Basic / JWT / `sk-*` 等 key、`access_token`、`refresh_token`、`id_token`、`secret`、`password`、`authorization`、`cookie` 字段、URL 编码字段与完整手机号；错误响应、错误日志、`maskSaid` / `replySaid` / `vendorSaid` 与领取页报错都经过脱敏。
+
+## 模型目录
+
+- 目录接口 `GET /api/web/llm/v2/model_catalog` 按账号实时同步（当前 13 个模型，含默认 `raccoon-chat-ml-5-5`），展示上下文、最大输出、视觉/思考能力、积分倍率与限免（`Free`）标识。
+- 缓存 10 分钟，同 origin 并发 single-flight；TTL 过期且上游失败时返回上次成功目录并标记 `stale`（失败不写缓存，下一次仍重试上游）；没有 last-good 时回退到 10 个内置兜底模型。
+- 暴露示例（magpie 路由里的全名）：`raccoon/sn-kimi-k3-1-pro`、`raccoon/sn-deepseek-v4-1-flash-1214`。
+
+常见模型（以账号实时目录为准）：
+
+| 模型 id | 显示名 | 上下文 | 思考档位 |
+|---|---|---|---|
+| `raccoon-090dd3` | Raccoon-Work | 1,000,000 | minimal–max |
+| `raccoon-19b265` | Raccoon-Work-260817-A | 1,000,000 | minimal–max |
+| `raccoon-405a1c` | Raccoon-Work-260817-B | 1,000,000 | minimal–max |
+| `raccoon-chat-ml-5-5` | Raccoon Chat (默认) | 180,000 | 由目录决定 |
+| `sn-sensenova-6-8-flash` | SenseNova-6.8-Flash | 256,000 | minimal–max |
+| `sn-sensenova-6-8-flash-lite` | SenseNova-6.8-Flash-Lite | 256,000 | off + minimal–max |
+| `sn-qwen4-max` | Qwen4-Max | 1,000,000 | off + minimal–max |
+| `sn-glm-5-3` | GLM-5.3 | 1,000,000 | minimal–max |
+| `sn-glm-5-3-flash` | GLM-5.3-Flash | 1,000,000 | minimal–max |
+| `sn-kimi-k3-1-pro` | Kimi-K3.1-Pro | 1,000,000 | minimal–max |
+| `sn-deepseek-v4-1-flash-1017` | DeepSeek-V4.1-Flash-1017 | 1,000,000 | off + minimal–max |
+| `sn-deepseek-v4-1-flash-1214` | DeepSeek-V4.1-Flash-1214 | 1,000,000 | 按目录 |
+
+### 思考强度
+
+小浣熊不认 OpenAI 的 `reasoning_effort`，认私有字段 `raccoon_thinking_level`（`level_1` … `level_5`），且**每个模型只发布其中几档**：例如 `sn-qwen4-max` 是 `level_1/3/5`，`sn-sensenova-6-8-flash-lite` 是 `level_1/2/4/5`。目录的 `params.raccoon_thinking` 会带厂商自己的标签，插件直接读取。
+
+| effort | 档位 | 强度 |
 |---|---|---|
 | `minimal` | `level_1` | Minimal · 最低 |
 | `low` | `level_2` | Low · 低 |
@@ -42,79 +87,91 @@ back to the highest available:
 | `max` | `level_5` | Max · 最高 |
 | `off` | — | off · 关闭（仅当模型 `can_disable`） |
 
-On a model that publishes `level_1/3/5` this becomes `minimal→1`, `low→3`,
-`medium→3`, `high→5`, `max→5`; on `level_1/2/4/5` it becomes `1, 2, 4, 4, 5`.
-The effort name itself is never forwarded — the vendor reads it as a different
-knob and thinks *less* when it sees one.
-
-`off` is not a value the vendor honours: it does not stop a model that thinks by
-default (measured on `sn-deepseek-v4-1-flash-1017`: `raccoon_thinking_level: "off"`
-gave 452 reasoning tokens against 409 with no field at all). So `off` sends no
-level and lets the model's own default stand — that turns thinking off for a model
-whose catalog default is `off` (`sn-qwen4-max`, `sn-sensenova-6-8-flash-lite`) and
-leaves a model that thinks anyway thinking.
-
-### Reasoning-alias compatibility
-
-Separate from thinking levels: on the chat-completions path (streaming or not),
-for the exact ids `sn-sensenova-6-8-flash-lite`, `sn-sensenova-6-8-flash` and
-`sn-sensenova-6-8-flash-p`, the plugin deletes `reasoning` only from an
-`assistant` message that also carries `reasoning_content`, keeping
-`reasoning_content` (magpie#7668). A lone `reasoning` is real thinking text and
-is kept; user/tool messages, other models and other paths pass through untouched.
-
-## 中文
-
-商汤小浣熊（SenseTime Raccoon / `xiaohuanxiong.com`）OpenCode & Magpie 提供商插件。
-
-### 功能特性
-
-- **多种登录方式**：
-  1. 浏览器 OAuth 授权登录：确认授权后自动返回，无需安装官方桌面客户端，也无需输入短信验证码或粘贴网页地址。
-  2. 手动回调 / Token 备用入口：粘贴 `office-raccoon://auth/callback?code=...` 完整回调链接，或 `access_token` / JSON；普通授权网页地址和单独授权码不能代替完整回调。
-  3. 直接只读复用本机商汤小浣熊客户端实时登录态（客户端保存的 `auth.json`：新版在客户端配置目录下的 `agent/config/auth.json`（macOS 为 `~/Library/Application Support/office-raccoon`，Windows 为 `%USERPROFILE%\.office-raccoon`），旧版在 `~/.box-agent/config/auth.json`）。桌面端席位会把登录时读到的 token 保存在自己的账号记录里，因此它不会拿到、也不会**上报**另一个账号的凭据或积分；一旦自己的 token 被拒或用尽，就提示重新登录（客户端自身的 refresh token 依旧不会被动用）。
-  4. 手机号 + 密码登录：只用密码接口登录一次，只保留 access token，不保存密码。商汤的密码登录不返回 refresh token，因此 access token 过期后需要重新登录。
-- **Token 自动续期**：浏览器登录账号过期前 5 分钟自动单飞刷新。
-- **动态模型目录与积分倍率**：实时同步 `/api/web/llm/v2/model_catalog`，展示模型上下文、最大输出、视觉/思考能力、积分倍率与限免（`Free`）标识。
-- **积分余额与套餐查询**：展示可用积分、未过期发放额度、每日积分过期时间与 Pro/Free 套餐状态。**每日池**（`Daily pool` 窗口，`daily_points`，每天 300 分、每份存 7 天）与其余窗口同向显示「已用 / 上限」（`334 / 1800`）。上限取收入账单里未过期的每日发放面值之和，所以当天还没领取时是 6 笔（1,800），而不是 7 笔；账单说明不了每日池时（没读到、一页读满、或 `daily_points` 超过账单里所有有效发放），才退回厂商规则的 2,100。窗口还附下一次过期时间和届时作废的量：最早一笔还有剩余的发放实际还剩多少，而不是它的面值。账单不给每笔剩余，所以按「先到期先扣」推算，余额留在最晚到期的几笔里；已用完的一笔直接跳过。每日池只作明细（`aside`）：用完后账号还会继续用其余积分，所以由旁边的聚合 Credits 窗口判断账号余量；Credits 也带同一个最近过期时间和数量，即将作废的积分仍会先用。账单算不出总额时，Credits 直接取可用积分余额。积分余额接口 `/api/web/points/v1/balance` 拒绝时（403），改从 `/api/web/office/v3/setting_info` 读可用积分——这里读不到 `daily_points`，此时卡片只显示 Credits。套餐接口读不到时不显示套餐，而不是当作 Free。余额比账单里未过期的发放额度略多时（10% 以内），以这批发放下见过的最高余额作总额，之后用掉的积分记为已用；有新的发放或发放过期时重新计。
-- **每日积分改为手动领取**（[#2211](https://github.com/magpie-community/plugins/issues/2211)）：自 2026-12-09 起，小浣熊不再自动发放每日积分，需要在小浣熊里于北京时间当天 24:00 前手动领取，并完成人机验证（阿里云验证码）：每日积分弹窗里点「领取积分」，或在客户端/网页版（`https://xiaohuanxiong.com/work`）「资源用量 › 积分明细」点「每日积分领取」。插件不代领——它从不替人完成验证码。签到读取 `setting_info` 里的 `daily_point_claim`（客户端也是靠它弹出领取窗口）：`claimable` 显示为**需要验证码**，并写明去哪里领取；`claimed` 记为已签到。待领取时，magpie 用量卡片上有「领取每日积分」按钮（[#2290](https://github.com/magpie-community/plugins/issues/2290)）：点它会在你的浏览器里打开 `https://xiaohuanxiong.com/work`，由小浣熊自己的网页弹出领取卡片、运行验证码，用的是你在浏览器里的登录。插件不为它发任何请求。收入账单里出现今天的 `daily_grant`，或者到了第二天，按钮就会消失。没有改为手动领取的账号仍按下面的方式签到。
-- **每日签到与桌面端登录奖励**：支持 Magpie 每日自动签到（`+300` 积分/天，仅限小浣熊仍自动发放的账号）及首次桌面端 `+3000` 积分登录奖励领取。签到调用官方客户端打开时也会调用的 `setting_info`，结果以收入账单为准：出现新的发放记为已领取，已有今天（北京时间）的 `daily_grant` 记为今日已签到，今天没有则显示「今日每日积分未入账」而不是已签到，30 分钟后再查；账单读不到时记为失败，稍后重试，不会显示已签到（#1809）。账单从官方桌面端读取的 `/points/v2/bills` 读（`type=income`，按 `next_cursor` 逐页读）；`/points/v1/bills` 对 oauth 登录态一律 403，只在 v2 拒绝时才退回去读（#1833）。
-- **被小浣熊临时限制的账号**：聊天请求被拒、错误码 `200109`（HTTP 429，「检测到异常调用或非官方客户端访问，账号已临时限制使用……」）时，原样保留小浣熊的提示，并在错误里带上 3 小时后的 `resets_at` 和 `Retry-After: 10800`，magpie 会让这个账号休息 3 小时，而不是一分钟后再去请求（#1839）。限制在小浣熊那边，这里无法提前解除。其他 429 照原样返回。
-- **桌面客户端的请求头**（[#2290](https://github.com/magpie-community/plugins/issues/2290)）：聊天请求带的是小浣熊桌面客户端 1.3.0 发聊天时的请求头（客户端内置 agent 的 openai-python 2.8.0：`User-Agent: AsyncOpenAI/Python 2.8.0` 和 `X-Stainless-*`，以及客户端的 `x-client-name`、`x-client-platform`（`desktop-macos-arm64`）、`x-client-version`（`v1.3.0`）、`x-client-os-version`、`x-client-channel: official`），不再带宿主或 agent 自己的请求头（agent 的 User-Agent、它所用 SDK 的请求头）。
-- **SSE 模型名重写**：将上游响应中的内部模型名重写为下游请求的 `model`，确保 Claude Code / Codex / OpenCode 等客户端兼容。
-- **会话与轮次请求头**：每个聊天请求按桌面客户端的方式带上会话 id（`X-RACCOON-Session-ID`）和轮次 id（`X-RACCOON-Turn-ID`）。宿主给了会话时直接用宿主给的；没有时由账号和首条用户消息派生，同一会话的每一轮都发同一个 id。
-
-
-### 思考强度
-
-商汤小浣熊不认 OpenAI 的 `reasoning_effort`，认的是私有字段 `raccoon_thinking_level`，取值为 `level_1` ... `level_5`。**不同模型发布的档位并不相同**：`sn-qwen4-max` 只有 `level_1/3/5`，`sn-sensenova-6-8-flash-lite` 是 `level_1/2/4/5`。这些信息写在目录接口的 `params.raccoon_thinking` 里（带厂商自己的标签），插件直接读它，不再靠猜。
-
-档位按编号一一对应；模型没有该档时**向上取最近的一档**，只有在最高处才回落到它能给的最高档：
-
-| 强度 | 档位 | effort |
-|---|---|---|
-| 最低 Minimal | `level_1` | `minimal` |
-| 低 Low | `level_2` | `low` |
-| 中 Medium | `level_3` | `medium` |
-| 高 High | `level_4` | `high` |
-| 最高 Max | `level_5` | `max` |
-| 关闭 off | — | `off`（仅当模型 `can_disable`） |
-
-在 `level_1/3/5` 的模型上实际发的是 `最低→1、低→3、中→3、高→5、最高→5`；在 `level_1/2/4/5` 上是 `1、2、4、4、5`。`reasoning_effort` 字段本身不会被转发——厂商把它当另一个开关，看到它反而会思考得更少。
-
-`off` 不是厂商认的取值：它关不掉本来就默认思考的模型（`sn-deepseek-v4-1-flash-1017` 实测，`raccoon_thinking_level: "off"` 得到 452 个思考 token，完全不传字段是 409）。所以 `off` 的做法是不发档位、交给模型自己的默认值——目录默认是 `off` 的模型（`sn-qwen4-max`、`sn-sensenova-6-8-flash-lite`）会因此不思考，而本来就会思考的模型仍然思考。
+模型没有该档时**向上取最近的一档**，只有超过最高档才回落到它能给的最高档（`level_1/3/5` 上是 `1、3、3、5、5`，`level_1/2/4/5` 上是 `1、2、4、4、5`）。`reasoning_effort` 本身不转发。`off` 的做法是不发档位、交给模型默认值：目录默认 `off` 的模型因此不思考，本来就会思考的模型仍然思考。
 
 ### reasoning 别名兼容
 
-与思考强度无关的另一项修复（magpie#7668）：仅在 chat-completions 路径（流式或非流式）上，对三个精确模型 ID `sn-sensenova-6-8-flash-lite`、`sn-sensenova-6-8-flash`、`sn-sensenova-6-8-flash-p`，当 `assistant` 消息同时带有 `reasoning` 和 `reasoning_content` 时，只删除 `reasoning`、保留 `reasoning_content`。单独的 `reasoning` 是真实思考文本，不会改动；user/tool 消息、其他模型和其他路径都原样通过。
+仅在 chat-completions 路径（流式或非流式）上，对 `sn-sensenova-6-8-flash-lite`、`sn-sensenova-6-8-flash`、`sn-sensenova-6-8-flash-p` 三个精确 id，当 `assistant` 消息同时带 `reasoning` 和 `reasoning_content` 时只删 `reasoning`、保留 `reasoning_content`（magpie#7668）。单独的 `reasoning` 是真实思考文本，保留不动；user/tool 消息、其它模型和其它路径原样通过。
 
+## 登录与续期
 
-### Browser callback lifecycle
+`magpie plugin login raccoon` 提供四种方式：
 
-The browser flow uses the authorize page's `desktop_callback=loopback` contract, a random 64-character hex state and `http://127.0.0.1:<port>/auth/callback`. The listener accepts only the matching host, GET path and state. Invalid callbacks leave the pending login intact; success, authorization refusal, exchange failure or the ten-minute deadline close it. A browser page says success only after the code exchange succeeds; response pages contain no code or token and disable caching. Closing/cancelling the host UI does not notify this plugin through the OpenCode callback contract, so an abandoned listener expires at that deadline. When a remote browser cannot reach that machine's loopback, Magpie can forward a pasted final callback URL; the separate manual method remains available as well.
+1. 浏览器 OAuth 登录：使用 `desktop_callback=loopback`，随机 64 位 hex state，监听 `http://127.0.0.1:<port>/auth/callback`，只接受匹配的 host、GET 路径和 state。授权成功、拒绝、换票失败或 10 分钟超时会关闭监听；成功页只在换票成功后显示，不含 code 或 token，并禁用缓存。远程浏览器够不到本机 loopback 时，可回到手动入口粘贴最终回调链接。
+2. 桌面端登录态：只读读取本机小浣熊客户端保存的 `auth.json`（新版 `<profile>/agent/config/auth.json`，macOS 为 `~/Library/Application Support/office-raccoon`，Windows 为 `%USERPROFILE%\.office-raccoon`；旧版 `~/.box-agent/config/auth.json`），不写入、不动用桌面端的 refresh token。桌面席位把自己的 token 记在自己的账号记录里：客户端里同一账号换成新 token 时会跟着更新，换成别的账号时不会拿到别的账号的凭据或积分，token 被拒后提示重新登录。桌面客户端登录第二个账号会让第一个账号的会话在厂商侧失效，两个可用账号请用浏览器方式各登录一次。
+3. 手动粘贴回调或 Token：粘贴 `office-raccoon://auth/callback?code=...` 完整回调，或直接贴 `access_token` / JSON token 对；普通授权网页地址和单独授权码不能代替完整回调。
+4. 手机号 + 密码：只用密码接口登录一次，只保留 access token，不保存密码。密码登录不返回 refresh token，token 过期后需要重新登录。
 
-### Desktop seats
+- 自动续期：浏览器登录账号在过期前 5 分钟（`refreshLead`）由 magpie 调用 `auth.refresh`；同一进程内并发续期合并为一次请求（single-flight）；桌面席位不续期。续期失败时未保存的 refresh token 不会写回，账号不会因短暂 5xx 被误删。
+- 账号显示名：读取 `/api/web/auth/v1/user_info` 里的手机号并打码为 `138****8000`（每个 token 一次、6 小时 TTL 缓存，失败不影响登录），`accountId` 保持稳定不变。
 
-The desktop app is signed in to one account at a time and keeps only that account's JWT in `auth.json`. A desktop seat therefore saves the token it was signed in with on its own record and uses it for every request, reading the app only to pick up a newer token for that same account. A seat whose account the app no longer holds is never answered with the app's current token: it keeps using its own until that token is refused, and then asks to be signed in again, rather than being billed to an account it does not name. Adding a seat takes only the account the app holds at that moment.
+## 额度
 
-Note that signing in to a second account in the desktop app **revokes the first account's session on the vendor's side**, so the first seat's token stops being accepted then — its `exp` notwithstanding — and is answered `401 {"code":200003}` by the credits and check-in endpoints, with every refresh endpoint answering 404 for it ([#166](https://github.com/magpie-community/plugins/pull/166), measured on a real pair of accounts). Two desktop seats are therefore one live account plus one seat waiting to be signed in again, never two working seats. For two accounts that both work, sign in twice through the browser method.
+- 积分余额接口 `GET /api/web/points/v1/balance`；遇到 403 时改从 `GET /api/web/office/v3/setting_info` 读可用积分（这里读不到 `daily_points`，卡片只显示 Credits）。套餐接口读不到时不显示套餐，而不是当作 Free。
+- **每日池**（`Daily pool`，`daily_points`）：每天 300 分、每份存 7 天，与其余窗口同向显示「已用 / 上限」。上限取收入账单里未过期的每日发放面值之和（当天未领取时是 6 笔 = 1,800，不是 7 笔）；账单说明不了时退回厂商规则的 2,100。按「先到期先扣」推算最近过期时间与届时作废量；已用完的一笔跳过。每日池只作明细（`aside`），路由判断看旁边的聚合 Credits 窗口，Credits 也带同一个最近过期时间。
+- 收入账单从官方桌面端读取的 `GET /api/web/points/v2/bills` 读（`type=income`，按 `next_cursor` 逐页读）；`/points/v1/bills` 对 oauth 登录态一律 403，只在 v2 拒绝时才退回去读。
+- 余额比账单里未过期的发放额度略多（10% 以内）时，以这批发放下见过的最高余额作总额；有新的发放或发放过期时重新计。余额快照默认存到 magpie 配置目录的 `raccoon-top-balance.json`，可用 `RACCOON_TOP_BALANCE_FILE` 覆盖。
+
+## 签到与领取页
+
+- 签到调用官方客户端打开时也会调用的 `setting_info`，结果以收入账单为准：出现新的发放记为已领取；已有今天（北京时间）的 `daily_grant` 记为今日已签到；今天没有则显示「今日每日积分未入账」而不是已签到，30 分钟后再查；账单读不到时记为失败，稍后重试，不会显示已签到。支持首次桌面端 `+3000` 积分登录奖励与仍自动发放账号的 `+300` 积分/天。
+- 每日积分改为手动领取（#2211）：自 2026-12-09 起，小浣熊不再自动发放每日积分，要在北京时间当天 24:00 前在小浣熊里手动领取并完成阿里云人机验证。插件签到读取 `setting_info` 里的 `daily_point_claim`：`claimable` 如实回报 `captcha` 并写明领取位置，`claimed` 记为已签到。**插件不代领，也不替人解验证码**；签到结局保留 `captcha`，不会假装成功。
+- 用量卡片的「领取每日积分」按钮（#2290）：点击后只在用户浏览器里打开 `https://xiaohuanxiong.com/work`，由小浣熊自己的网页弹出领取卡片、运行验证码；插件不为它发任何请求。收入账单里出现今天的 `daily_grant` 或到了第二天，按钮消失。
+- 本机领取页（`ensureClaimPage` / `claimPageUrl`）：只监听 `127.0.0.1`（端口 3470–3474，优先复用 `raccoon-claim-page.json` 里的 port + key，重启后旧链接仍可打开），随机 18 位 hex key，HTML 里不含任何 token。只把浏览器验证得到的 `captcha_param` 连同本账号 token 提交给 `/api/web/points/v2/daily-claim/prepare` 与 `/api/web/points/v2/daily-claim`。验证码 SDK 由浏览器从 `o.alicdn.com` 加载，不随包内置，离线不可用。
+- 自动打开浏览器默认开启；仅在北京时间 05:00–23:00 之间、且 6 小时内既未打开也未看过领取页时才自动打开。设置 `RACCOON_CLAIM_PAGE_AUTO_OPEN=0`（`false` / `off` / `no` 同样有效）可关闭自动打开；领取页和签到消息里的本机地址仍然可用。领取页报错同样经过脱敏。
+
+## 安装与测试
+
+仓库是私有的，本机 git 需要具备对应 GitHub 授权，例如先执行 `gh auth login`。
+
+```bash
+magpie plugin add github:magpie-provider-Zey/magpie-raccoon-auth
+magpie plugin login raccoon
+```
+
+离线测试与检查：
+
+```bash
+node --test                 # 6 个测试文件，94 项，全离线 mock
+node scripts/check.mjs      # 静态检查 + 实跑测试，输出 CHECK_OK
+node --check index.mjs opencode.mjs opencode2.mjs src/*.mjs scripts/*.mjs
+```
+
+- 测试全部使用 mock `fetch` / `ReadableStream` / 临时目录，不访问真实上游、不打开浏览器、不需要真实账号或凭据。
+- `scripts/check.mjs` 检查 package 元数据、必需文件、全部 `.mjs` 语法、旧 claim-page 与新行为标记、非测试文件里没有真实凭据/完整手机号/明文日志、README 关键说明，并实跑 `node --test`（强制 0 失败、至少 40 项）。任何一项失败都会以非 0 退出。
+- CI 在 `.github/workflows/test.yml` 中运行语法检查、`node --test` 与 `node scripts/check.mjs`。
+
+## 目录结构
+
+```text
+index.mjs             auth、loader、usage、checkin、models 钩子与主要逻辑
+opencode.mjs          OpenCode 旧入口
+opencode2.mjs         OpenCode 2.x 入口
+src/redact.mjs        凭据 / 手机号脱敏（redactText / redactHeaders）
+scripts/check.mjs     静态检查 + 测试套件守卫
+tests/models-thinking.test.mjs       模型目录、思考档位、能力字段（16 项）
+tests/echo-sse.test.mjs              响应回显、SSE 逐行处理与超时（17 项）
+tests/errors-redact.test.mjs         错误分类、冷却与脱敏（18 项）
+tests/auth-claim.test.mjs            登录、续期单飞、签到与领取页（16 项）
+tests/catalog-resilience.test.mjs    目录 single-flight / last-good / stale（9 项）
+tests/loader-reliability.test.mjs    loader 端到端失败路径（16 项）
+assets/icon.png       插件图标
+.github/workflows/test.yml   CI：语法检查与测试
+```
+
+## 已知限制
+
+- 本地冷却（429 默认 60 秒、风控 403 10 分钟、封顶 30 分钟）保存在当前宿主进程内存里，重启即清；`200109` 的 3 小时休息仍由 magpie 按 `resets_at` 管理。跨宿主进程不共享冷却。
+- 首包 / 首块 / 空闲超时只作用于流式请求；非流式 JSON 请求保持原有行为。
+- 回显映射依赖内置模型表与当前目录；目录里没有的新模型若上游返回未知 id，会原样透传。
+- 领取页的阿里云验证码 SDK 由浏览器从 `o.alicdn.com` 加载，离线不可用；领取页不会也不需要在本机保存厂商 token。
+- `RACCOON_CLAIM_PAGE_AUTO_OPEN` 关闭只影响自动开标签页，不会停止插件提供领取页。
+- 每日池的到期批次按「先到期先扣」估算，不是官方财务值；账单缺到期日、页数超限或任一页失败时会回退。
+- 桌面端登录态为只读席位；桌面客户端登录第二个账号会让第一个账号会话失效，两个可用账号请分别用浏览器登录。
+- 手机号 + 密码登录不返回 refresh token，过期后需要重新登录；Linux 下自动打开浏览器未验证。
+- 2026-12-17 第三轮的改动（错误分类、冷却、脱敏、SSE 超时、目录 stale、领取页开关）只经过离线 mock 验证；未重载运行中的 magpie，未向真实上游发请求，真实 429/403/风控、HTTP 日期 `Retry-After`、SSE 超时与浏览器自动打开未实机复测。
+- 平台协议来自桌面端静态分析与真机验证，上游变更可能导致失效。
+
+## 许可与来源
+
+MIT，见 [NOTICE.md](NOTICE.md)；修改与参考来源、上游 commit 见 NOTICE。变更记录见 [CHANGELOG.md](CHANGELOG.md)。

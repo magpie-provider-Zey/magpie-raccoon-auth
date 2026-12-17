@@ -6,11 +6,13 @@
 // (read-only; desktopAuthCandidates lists where). Chats are OpenAI-compatible
 // chat completions at /api/web/llm/v2/chat/completions.
 
+import { spawn } from "node:child_process"
 import { createHash, createCipheriv, randomUUID, randomBytes } from "node:crypto"
 import { createServer } from "node:http"
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { homedir, release } from "node:os"
 import { dirname, join } from "node:path"
+import { redactText } from "./src/redact.mjs"
 
 const PROVIDER_ID = "raccoon"
 // Exact short ids measured with magpie#7668's double-reasoning 400:
@@ -34,6 +36,18 @@ const EARLY_MS = 60 * 1000
 const LEAD_MS = 5 * 60 * 1000
 const KEEP_RENEWED_MS = 60 * 1000
 const CATALOG_TTL_MS = 10 * 60 * 1000
+// Streaming chat is bounded by a first-byte/first-chunk wait and an idle wait
+// between chunks, never a total duration cap: a long answer that keeps sending
+// tokens is never cut, while a stalled stream is closed with an SSE error
+// frame. Both are overridable for tests and unusual networks.
+const DEFAULT_STREAM_FIRST_MS = 120_000
+const DEFAULT_STREAM_IDLE_MS = 300_000
+const envMs = (name, fallback) => {
+  const raw = String(process.env[name] ?? "").trim()
+  if (!/^\d+(?:\.\d+)?$/.test(raw)) return fallback
+  const n = Math.floor(Number(raw))
+  return n > 0 ? n : fallback
+}
 
 const desktopPlatform = (plat = process.platform) => (plat === "darwin" ? "desktop-mac" : "desktop-windows")
 const desktopHeaders = () => ({
@@ -339,6 +353,7 @@ function maskSaid(text, secret, max = SAID_MAX) {
   said = said
     .replace(/eyJ[A-Za-z0-9_-]{6,}(?:\.|%2[eE])[A-Za-z0-9_-]{6,}(?:(?:\.|%2[eE])[A-Za-z0-9_-]*)?/g, "…")
     .replace(/\b(bearer)(?:\s+|%20)+[^\s"'\\,<>;）)]+/gi, "$1 …")
+  said = redactText(said)
   return said.length > max ? `${said.slice(0, max).trimEnd()}…` : said
 }
 
@@ -358,7 +373,7 @@ function replySaid(text, secret) {
 // it has none of them.
 function vendorSaid(payload, fallback, text, secret) {
   const fromJson = vendorErrorText(payload, "")
-  const said = fromJson ? maskSaid(fromJson, secret) : fallback
+  const said = redactText(fromJson ? maskSaid(fromJson, secret) : fallback)
   const more = replySaid(text, secret)
   return more ? `${said}：${more}` : said
 }
@@ -537,7 +552,7 @@ async function saveRenewed(client, body, spent) {
     }
   }
   try {
-    await client.app?.log?.({ body: { service: PROVIDER_ID, level: "error", message: `saving the renewed Raccoon sign-in: ${why?.message ?? why}; tried again at its next use` } })
+    await client.app?.log?.({ body: { service: PROVIDER_ID, level: "error", message: `saving the renewed Raccoon sign-in: ${redactText(why?.message ?? why)}; tried again at its next use` } })
   } catch {}
   if (spent) {
     // a renewal of an unsaved one: the store holds the token the first spent
@@ -631,7 +646,7 @@ async function passwordSignIn(rawPhone, password) {
   const payload = await res.json().catch(() => ({}))
   const data = payload?.data ?? {}
   const access = stripBearer(data?.access_token)
-  if (!res.ok || !access) throw new Error(vendorErrorText(payload, `手机号密码登录失败 (HTTP ${res.status})`))
+  if (!res.ok || !access) throw new Error(maskSaid(vendorErrorText(payload, `手机号密码登录失败 (HTTP ${res.status})`), password))
   return toSuccessAuth(access, stripBearer(data?.refresh_token))
 }
 
@@ -725,7 +740,9 @@ async function currentAuth(client, auth, force = false, opts = {}) {
 
 // ---- Models catalog ---------------------------------------------------------
 
-let catalogCache = { origin: "", models: null, at: 0 }
+let catalogCache = { origin: "", models: null, at: 0, stale: false, lastError: "", lastGoodAt: 0 }
+const catalogFlights = new Map()
+const CATALOG_STALE = Symbol.for("magpie.stale")
 
 function numOf(v) {
   const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v.trim()) : NaN
@@ -917,11 +934,18 @@ function parseCatalog(payload) {
   return out
 }
 
-async function fetchLiveModels(token) {
-  const base = llmBase()
-  if (catalogCache.models && catalogCache.origin === base && Date.now() - catalogCache.at < CATALOG_TTL_MS) {
-    return catalogCache.models
-  }
+function markStale(models) {
+  const out = Array.isArray(models) ? models.slice() : []
+  Object.defineProperty(out, "stale", { value: true, enumerable: false, configurable: true })
+  out[CATALOG_STALE] = true
+  return out
+}
+
+function isStaleCatalog(models) {
+  return !!models && models[CATALOG_STALE] === true
+}
+
+async function loadCatalogFromUpstream(base, token) {
   const headers = { Accept: "application/json" }
   if (token) headers.Authorization = "Bearer " + stripBearer(token)
   const res = await fetch(`${base}/model_catalog`, {
@@ -932,36 +956,83 @@ async function fetchLiveModels(token) {
   const payload = await res.json()
   const models = parseCatalog(payload)
   if (!models.length) throw new Error("empty catalog")
-  catalogCache = { origin: base, models, at: Date.now() }
   return models
 }
 
+// fetchLiveModels reads the catalog with a TTL cache, one shared in-flight
+// request per origin (single-flight) and a last-good snapshot: when the TTL
+// has lapsed and the upstream read fails, the previous list is returned marked
+// stale instead of failing the caller; the failure is never cached, so the
+// next caller tries the upstream again. With no last-good the error is thrown.
+async function fetchLiveModels(token) {
+  const base = llmBase()
+  if (catalogCache.models && catalogCache.origin === base && !catalogCache.stale && Date.now() - catalogCache.at < CATALOG_TTL_MS) {
+    return catalogCache.models
+  }
+  let flight = catalogFlights.get(base)
+  if (!flight) {
+    flight = (async () => {
+      try {
+        const models = await loadCatalogFromUpstream(base, token)
+        const now = Date.now()
+        catalogCache = { origin: base, models, at: now, stale: false, lastError: "", lastGoodAt: now }
+        return models
+      } catch (e) {
+        const lastError = redactText(e?.message ?? e)
+        const sameOrigin = catalogCache.origin === base
+        const lastGood = sameOrigin && Array.isArray(catalogCache.models) ? catalogCache.models : null
+        if (lastGood) {
+          catalogCache = { ...catalogCache, origin: base, stale: true, lastError }
+          return markStale(lastGood)
+        }
+        catalogCache = { origin: base, models: null, at: 0, stale: false, lastError, lastGoodAt: 0 }
+        throw e
+      } finally {
+        catalogFlights.delete(base)
+      }
+    })()
+    catalogFlights.set(base, flight)
+  }
+  return flight
+}
+
 // warmCatalog reads the catalog for a chat request that arrives before any model
-// listing. It waits at most WARM_WAIT_MS, and a read that failed is not tried
-// again for WARM_RETRY_MS, so a slow or failing catalog never holds every
+// listing. It waits at most WARM_WAIT_MS, shares fetchLiveModels' single-flight,
+// and a read that failed (or returned a stale last-good) is not retried by the
+// warm path for WARM_RETRY_MS, so a slow or failing catalog never holds every
 // request up for fetchLiveModels' 10s.
 const WARM_WAIT_MS = 2_000
 const WARM_RETRY_MS = 60_000
-let catalogWarm = { origin: "", retryAt: 0, pending: null }
+let catalogWarm = { origin: "", retryAt: 0 }
 
 async function warmCatalog(token) {
   const base = llmBase()
-  if (catalogCache.models && catalogCache.origin === base) return
-  if (catalogWarm.origin !== base) catalogWarm = { origin: base, retryAt: 0, pending: null }
+  if (catalogCache.models && catalogCache.origin === base && !catalogCache.stale && Date.now() - catalogCache.at < CATALOG_TTL_MS) return
+  if (catalogWarm.origin !== base) catalogWarm = { origin: base, retryAt: 0 }
   const w = catalogWarm
-  if (!w.pending) {
-    if (Date.now() < w.retryAt) return
-    w.pending = fetchLiveModels(token)
-      .catch(() => {
-        w.retryAt = Date.now() + WARM_RETRY_MS
-      })
-      .finally(() => {
-        w.pending = null
-      })
-  }
+  if (Date.now() < w.retryAt) return
+  const pending = fetchLiveModels(token).then(
+    (models) => {
+      if (isStaleCatalog(models)) w.retryAt = Date.now() + WARM_RETRY_MS
+    },
+    () => {
+      w.retryAt = Date.now() + WARM_RETRY_MS
+    },
+  )
   let timer
-  await Promise.race([w.pending, new Promise((r) => (timer = setTimeout(r, WARM_WAIT_MS)))])
+  await Promise.race([pending, new Promise((r) => (timer = setTimeout(r, WARM_WAIT_MS)))])
   clearTimeout(timer)
+}
+
+function catalogState() {
+  return catalogCache
+}
+
+function resetCatalogState(next = {}) {
+  catalogCache = { origin: "", models: null, at: 0, stale: false, lastError: "", lastGoodAt: 0, ...next }
+  catalogFlights.clear()
+  catalogWarm = { origin: "", retryAt: 0 }
+  return catalogCache
 }
 
 // fellBack marks a list that isn't the account's own: magpie's plugin host
@@ -1064,8 +1135,10 @@ async function restrictedAnswer(res, signInState, secret) {
   } catch {}
   if (!restrictedSaid(payload, text)) return null
   res.body?.cancel().catch(() => {})
-  const fromJson = vendorErrorText(payload, "")
-  const said = (fromJson ? maskSaid(fromJson, secret) : replySaid(text, secret)) || "商汤小浣熊已临时限制这个账号"
+  // 200109 is Raccoon's own 3-hour restriction. It is not put in the local
+  // short cooldown here: magpie rests the account from resets_at and lets the
+  // user lift that rest at once when they know the account is back.
+  const said = errorSaid(payload, text, secret) || "商汤小浣熊已临时限制这个账号"
   const message = `${said}${said.includes(String(RESTRICTED_CODE)) ? "" : ` [${RESTRICTED_CODE}]`}（这个账号暂停使用 3 小时）`
   const resetsAt = Math.ceil(Date.now() / 1000) + RESTRICTED_REST_S
   return new Response(
@@ -1081,71 +1154,714 @@ async function restrictedAnswer(res, signInState, secret) {
   )
 }
 
-// ---- SSE model rewrite ------------------------------------------------------
+// ---- Response model echo & SSE -------------------------------------------------
+//
+// Only known upstream spellings are rewritten back to the requested model:
+//   - an equivalent echo (case, surrounding spaces, provider prefix);
+//   - a space-name slot label ("raccoon"/"default"/"auto");
+//   - another known name of the same catalog model (its id vs display name,
+//     e.g. sn-glm-5-3 <-> GLM-5-3).
+// Any other upstream value is passed through untouched, so a real model swap
+// stays visible to magpie's swapped-model detection.
+const ECHO_SLOT_LABELS = new Set(["raccoon", "default", "auto"])
 
-function rewriteSseModel(res, requestedModel, signInHeader) {
-  const headers = new Headers(res.headers)
-  headers.set("X-Magpie-Sign-In", signInHeader)
-  if (!requestedModel || !res.body) {
-    return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
+function bareModelName(value) {
+  const s = String(value ?? "").trim()
+  if (!s) return ""
+  return s.slice(s.lastIndexOf("/") + 1)
+}
+
+function normalizedModel(value) {
+  return bareModelName(value).toLowerCase()
+}
+
+function modelEntryMatches(entry, wanted) {
+  if (!entry) return false
+  const w = normalizedModel(wanted)
+  return !!w && (normalizedModel(entry.id) === w || normalizedModel(entry.name) === w)
+}
+
+function servedEchoModelFor(value, requestedModel, knownModels = FALLBACK_MODELS) {
+  if (typeof value !== "string" || !value.trim()) return null
+  if (typeof requestedModel !== "string" || !requestedModel.trim()) return null
+  if (value === requestedModel) return null
+  const v = normalizedModel(value)
+  const r = normalizedModel(requestedModel)
+  if (!v || !r) return null
+  if (v === r) return requestedModel
+  if (ECHO_SLOT_LABELS.has(v)) return requestedModel
+  const entry = (Array.isArray(knownModels) ? knownModels : []).find((m) => modelEntryMatches(m, requestedModel))
+  if (entry && (normalizedModel(entry.id) === v || normalizedModel(entry.name) === v)) return requestedModel
+  return null
+}
+
+// reasoning_content and reasoning are two spellings of the same text. Upstream
+// (and some clients) fill only one; both are written so either side sees it.
+function syncReasoningOne(obj) {
+  if (!obj || typeof obj !== "object") return false
+  let changed = false
+  const rc = obj.reasoning_content
+  const r = obj.reasoning
+  if (typeof rc === "string" && rc.length > 0 && typeof r !== "string") {
+    obj.reasoning = rc
+    changed = true
   }
-  const ct = (headers.get("content-type") || "").toLowerCase()
-  if (ct.includes("application/json")) {
-    return (async () => {
-      const text = await res.text()
-      try {
-        const obj = JSON.parse(text)
-        if (obj && typeof obj === "object" && "model" in obj) {
-          obj.model = requestedModel
-          headers.delete("content-length")
-          return new Response(JSON.stringify(obj), { status: res.status, statusText: res.statusText, headers })
-        }
-      } catch {}
-      return new Response(text, { status: res.status, statusText: res.statusText, headers })
-    })()
+  if (typeof r === "string" && r.length > 0 && typeof rc !== "string") {
+    obj.reasoning_content = r
+    changed = true
   }
-  if (!ct.includes("text/event-stream")) {
-    return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
+  return changed
+}
+
+function syncReasoningPayload(json) {
+  let changed = false
+  if (!json || typeof json !== "object") return false
+  if (syncReasoningOne(json.message)) changed = true
+  if (Array.isArray(json.choices)) {
+    for (const choice of json.choices) {
+      if (!choice || typeof choice !== "object") continue
+      if (syncReasoningOne(choice.delta)) changed = true
+      if (syncReasoningOne(choice.message)) changed = true
+      if (syncReasoningOne(choice)) changed = true
+    }
   }
-  const dec = new TextDecoder()
-  const enc = new TextEncoder()
-  let buf = ""
-  const rewriteLine = (line) => {
-    if (!line.startsWith("data:")) return line
-    const dataStr = line.slice(5).trim()
-    if (!dataStr || dataStr === "[DONE]") return line
-    try {
-      const obj = JSON.parse(dataStr)
-      if (obj && typeof obj === "object" && "model" in obj && obj.model !== requestedModel) {
-        obj.model = requestedModel
-        return "data: " + JSON.stringify(obj)
-      }
-    } catch {}
+  return changed
+}
+
+function needsPayloadParse(text) {
+  return /"(?:model|reasoning|reasoning_content)"\s*:/.test(String(text ?? ""))
+}
+
+function patchResponsePayload(json, requestedModel, knownModels = FALLBACK_MODELS) {
+  if (!json || typeof json !== "object") return false
+  let changed = false
+  if (requestedModel && typeof json.model === "string") {
+    const next = servedEchoModelFor(json.model, requestedModel, knownModels)
+    if (next !== null && next !== json.model) {
+      json.model = next
+      changed = true
+    }
+  }
+  if (syncReasoningPayload(json)) changed = true
+  return changed
+}
+
+function rewriteResponseJsonText(text, requestedModel, knownModels = FALLBACK_MODELS) {
+  const src = String(text ?? "")
+  if (!src || !needsPayloadParse(src)) return src
+  let json
+  try {
+    json = JSON.parse(src)
+  } catch {
+    return src
+  }
+  if (!json || typeof json !== "object") return src
+  return patchResponsePayload(json, requestedModel, knownModels) ? JSON.stringify(json) : src
+}
+
+function rewriteSseDataLine(line, requestedModel, knownModels = FALLBACK_MODELS) {
+  if (typeof line !== "string" || !line.startsWith("data:")) return line
+  const match = /^(data:[ \t]?)(.*)$/.exec(line)
+  if (!match) return line
+  const prefix = match[1]
+  const payload = match[2]
+  if (!payload || payload.trim() === "[DONE]" || !needsPayloadParse(payload)) return line
+  let json
+  try {
+    json = JSON.parse(payload)
+  } catch {
     return line
   }
-  const stream = res.body.pipeThrough(
-    new TransformStream({
-      transform(chunk, controller) {
-        buf += dec.decode(chunk, { stream: true })
-        const lines = buf.split(/\r?\n/)
-        buf = lines.pop() ?? ""
-        if (lines.length) {
-          controller.enqueue(enc.encode(lines.map(rewriteLine).join("\n") + "\n"))
+  if (!json || typeof json !== "object") return line
+  return patchResponsePayload(json, requestedModel, knownModels) ? prefix + JSON.stringify(json) : line
+}
+
+const DONE_LINE = /^data:\s*\[DONE\]\s*$/
+
+function isDoneLine(line) {
+  return typeof line === "string" && DONE_LINE.test(line)
+}
+
+function timeoutSpan(ms) {
+  return ms < 1000 ? `${Math.max(1, Math.round(ms))} 毫秒` : `${Math.max(1, Math.round(ms / 1000))} 秒`
+}
+
+function sseTimeoutMessage(ms, firstChunk) {
+  return firstChunk
+    ? `等待商汤小浣熊流式首包超时（${timeoutSpan(ms)}）`
+    : `商汤小浣熊流式响应空闲超时（${timeoutSpan(ms)} 没有新数据）`
+}
+
+// transformSseStream is line-preserving: split lines are buffered across
+// chunks, LF/CRLF and blank lines stay as they were, a missing data: [DONE] is
+// appended at EOF, reading stops and the upstream reader is cancelled right
+// after [DONE], and first-chunk/idle timeouts close the stream with one SSE
+// error frame (instead of a total duration cap that would cut a long answer).
+function transformSseStream(body, transformLine, { ensureDone = true, idleMs = 0, firstChunkMs = 0, onDone = null } = {}) {
+  if (!body) return body
+  const decoder = new TextDecoder()
+  const encoder = new TextEncoder()
+  const reader = body.getReader()
+  let buffer = ""
+  let sawDone = false
+  let started = false
+  let eof = false
+  let closed = false
+  let cancelled = false
+  let notified = false
+  let outputTail = ""
+
+  const cleanup = () => {
+    if (notified) return
+    notified = true
+    try {
+      onDone?.()
+    } catch {}
+  }
+
+  const emit = (controller, text) => {
+    if (!text || closed) return
+    controller.enqueue(encoder.encode(text))
+    outputTail = (outputTail + text).slice(-4)
+  }
+
+  const eventBoundary = () => {
+    if (!outputTail) return ""
+    if (outputTail.endsWith("\n\n") || outputTail.endsWith("\r\n\r\n")) return ""
+    if (outputTail.endsWith("\n")) return "\n"
+    return "\n\n"
+  }
+
+  const stopUpstream = async () => {
+    if (cancelled) return
+    cancelled = true
+    try {
+      await reader.cancel()
+    } catch {}
+  }
+
+  const closeWith = async (controller, frame) => {
+    emit(controller, eventBoundary() + `data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n`)
+    closed = true
+    await stopUpstream()
+    cleanup()
+    try {
+      controller.close()
+    } catch {}
+  }
+
+  const readChunk = async (isFirst) => {
+    const ms = isFirst ? firstChunkMs : idleMs
+    if (!(ms > 0)) return reader.read()
+    let timer
+    try {
+      const timeout = new Promise((resolve) => {
+        timer = setTimeout(() => resolve({ timedOut: true }), ms)
+      })
+      const result = await Promise.race([reader.read(), timeout])
+      if (result?.timedOut) {
+        const err = new Error(sseTimeoutMessage(ms, isFirst))
+        err.name = "TimeoutError"
+        err.code = isFirst ? "stream_first_chunk_timeout" : "stream_idle_timeout"
+        err.ms = ms
+        err.firstChunk = isFirst
+        throw err
+      }
+      return result
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  return new ReadableStream({
+    async pull(controller) {
+      if (closed) return
+      try {
+        for (;;) {
+          const cut = buffer.indexOf("\n")
+          if (cut >= 0) {
+            const raw = buffer.slice(0, cut)
+            buffer = buffer.slice(cut + 1)
+            const hasCr = raw.endsWith("\r")
+            const line = hasCr ? raw.slice(0, -1) : raw
+            const ending = hasCr ? "\r\n" : "\n"
+            const out = typeof transformLine === "function" ? transformLine(line) : line
+            emit(controller, out + ending)
+            if (isDoneLine(line) || isDoneLine(out)) {
+              sawDone = true
+              if (buffer.startsWith("\r\n")) {
+                buffer = buffer.slice(2)
+                emit(controller, "\r\n")
+              } else if (buffer.startsWith("\n")) {
+                buffer = buffer.slice(1)
+                emit(controller, "\n")
+              }
+              closed = true
+              await stopUpstream()
+              cleanup()
+              try {
+                controller.close()
+              } catch {}
+              return
+            }
+            continue
+          }
+          if (eof) {
+            if (buffer) {
+              const out = typeof transformLine === "function" ? transformLine(buffer) : buffer
+              emit(controller, out)
+              buffer = ""
+              if (isDoneLine(out)) sawDone = true
+            }
+            if (ensureDone && !sawDone) {
+              emit(controller, eventBoundary() + "data: [DONE]\n\n")
+              sawDone = true
+            }
+            closed = true
+            cleanup()
+            try {
+              controller.close()
+            } catch {}
+            return
+          }
+          const isFirst = !started
+          let result
+          try {
+            result = await readChunk(isFirst)
+          } catch (err) {
+            if (err?.name === "TimeoutError" || err?.code === "stream_idle_timeout" || err?.code === "stream_first_chunk_timeout") {
+              await closeWith(controller, {
+                error: { message: err.message, type: "upstream_error", code: err.code || "stream_idle_timeout", status: 504 },
+              })
+              return
+            }
+            await closeWith(controller, {
+              error: { message: redactText(err?.message ?? err ?? "流式响应读取失败"), type: "upstream_error", code: "stream_error", status: 502 },
+            })
+            return
+          }
+          if (result.done) {
+            eof = true
+            buffer += decoder.decode()
+            continue
+          }
+          started = true
+          buffer += decoder.decode(result.value, { stream: true })
+          continue
         }
-      },
-      flush(controller) {
-        buf += dec.decode()
-        if (buf) controller.enqueue(enc.encode(rewriteLine(buf.replace(/\r$/, ""))))
-      },
-    }),
-  )
+      } catch (err) {
+        cleanup()
+        closed = true
+        try {
+          controller.error(err)
+        } catch {}
+      }
+    },
+    cancel(reason) {
+      cleanup()
+      closed = true
+      cancelled = true
+      try {
+        return reader.cancel(reason)
+      } catch {}
+      return undefined
+    },
+  })
+}
+
+function rewriteSseModel(res, requestedModel, signInHeader, opts = {}) {
+  const headers = new Headers(res.headers)
+  if (signInHeader) headers.set("X-Magpie-Sign-In", signInHeader)
+  const passThrough = () => new Response(res.body, { status: res.status, statusText: res.statusText, headers })
+  if (!res.body) return passThrough()
+  if (!(res.status >= 200 && res.status < 300)) return passThrough()
+  const ct = (headers.get("content-type") || "").toLowerCase()
+  const knownModels = opts.knownModels ?? FALLBACK_MODELS
+  if (ct.includes("application/json")) {
+    return (async () => {
+      let text
+      try {
+        text = await res.text()
+      } catch {
+        return new Response(null, { status: res.status, statusText: res.statusText, headers })
+      }
+      try {
+        opts.onDone?.()
+      } catch {}
+      const next = rewriteResponseJsonText(text, requestedModel, knownModels)
+      headers.delete("content-length")
+      headers.delete("content-encoding")
+      if (next === text) return new Response(text, { status: res.status, statusText: res.statusText, headers })
+      return new Response(next, { status: res.status, statusText: res.statusText, headers })
+    })()
+  }
+  if (!ct.includes("text/event-stream")) return passThrough()
+  const stream = transformSseStream(res.body, (line) => rewriteSseDataLine(line, requestedModel, knownModels), {
+    ensureDone: true,
+    idleMs: opts.idleMs ?? 0,
+    firstChunkMs: opts.firstChunkMs ?? 0,
+    onDone: opts.onDone,
+  })
   headers.delete("content-length")
+  headers.delete("content-encoding")
   return new Response(stream, { status: res.status, statusText: res.statusText, headers })
+}
+
+// ---- Error classification, cooldown & redaction ------------------------------
+
+const ERROR_PASSTHROUGH_HEADERS = [
+  "retry-after",
+  "retry-after-ms",
+  "x-ratelimit-limit",
+  "x-ratelimit-remaining",
+  "x-ratelimit-reset",
+  "request-id",
+  "x-request-id",
+]
+
+const RISK_CONTROL_PATTERN =
+  /风控|风险控制|风险拦截|异常调用|非官方客户端|账号.{0,8}(?:已|被)?(?:临时)?限制|risk[ _-]?control|abnormal.{0,12}(?:request|call|account)|restricted account/i
+const CONTENT_FILTER_PATTERN =
+  /内容审核|审核未通过|内容安全|违规内容|敏感(?:词|内容)|不合规|content[ _-]?filter|moderation|sensitive|inappropriate|unsafe[ _-]?content/i
+
+const RATE_COOLDOWN_MS = 60_000
+const RISK_COOLDOWN_MS = 10 * 60_000
+const MAX_COOLDOWN_MS = 30 * 60_000
+
+const cooldowns = new Map()
+
+function headerValueOf(headers, name) {
+  if (!headers) return ""
+  if (typeof headers.get === "function") return String(headers.get(name) ?? "").trim()
+  const wanted = name.toLowerCase()
+  for (const [key, value] of Object.entries(headers)) {
+    if (String(key).toLowerCase() === wanted && value != null) return String(value).trim()
+  }
+  return ""
+}
+
+function retryAfterMsOf(headers, now = Date.now()) {
+  const msHeader = headerValueOf(headers, "retry-after-ms")
+  if (/^\d+(?:\.\d+)?$/.test(msHeader)) return Math.max(0, Math.ceil(Number(msHeader)))
+  const raw = headerValueOf(headers, "retry-after")
+  if (!raw) return 0
+  if (/^\d+(?:\.\d+)?$/.test(raw)) return Math.max(0, Math.ceil(Number(raw) * 1000))
+  const at = Date.parse(raw)
+  return Number.isFinite(at) ? Math.max(0, at - now) : 0
+}
+
+function cooldownKeyOf(account) {
+  const raw =
+    typeof account === "string" ? account : String(account?.uid || account?.accountId || account?.access || "")
+  if (!raw) return ""
+  return createHash("sha256").update(raw).digest("hex").slice(0, 16)
+}
+
+function noteAccountCooldown(key, ms, now = Date.now()) {
+  if (!key || !(ms > 0)) return 0
+  const bounded = Math.min(MAX_COOLDOWN_MS, Math.max(1000, Math.floor(ms)))
+  cooldowns.set(key, Math.max(cooldowns.get(key) ?? 0, now + bounded))
+  return bounded
+}
+
+function accountCooldownRemaining(key, now = Date.now()) {
+  if (!key) return 0
+  const until = cooldowns.get(key) ?? 0
+  if (until <= now) {
+    if (until) cooldowns.delete(key)
+    return 0
+  }
+  return until - now
+}
+
+function resetAccountCooldowns() {
+  cooldowns.clear()
+}
+
+function jsonErrorResponse(status, { message, type, code }, headers = {}) {
+  const h = new Headers(headers)
+  if (!h.has("Content-Type")) h.set("Content-Type", "application/json; charset=utf-8")
+  if (status === 401 && !h.has("X-Magpie-Sign-In")) h.set("X-Magpie-Sign-In", "expired")
+  return new Response(JSON.stringify({ error: { message: redactText(message), type, code, status } }), {
+    status,
+    headers: h,
+  })
+}
+
+function accountCooldownResponse(remainingMs, signInState = "kept") {
+  const seconds = Math.max(1, Math.ceil(remainingMs / 1000))
+  return jsonErrorResponse(
+    429,
+    {
+      message: `小浣熊账号冷却中：请约 ${seconds} 秒后再试（上游 429/风控后的本地短冷却，期间不向上游发请求）`,
+      type: "rate_limited",
+      code: "account_cooldown",
+    },
+    { "Retry-After": String(seconds), "X-Magpie-Sign-In": signInState === "renewed" ? "renewed" : "kept" },
+  )
+}
+
+function errorSaid(payload, text, secret, max = 300) {
+  const fromJson = vendorErrorText(payload, "")
+  const said = fromJson ? maskSaid(fromJson, secret, max) : replySaid(text, secret)
+  return redactText(said).slice(0, max).trim()
+}
+
+function withHint(said, hint) {
+  return said ? `${said}（${hint}）` : hint
+}
+
+// classifyUpstreamError is the pure error map for non-OK upstream answers.
+// Returns null for statuses that should pass through untouched.
+function classifyUpstreamError({
+  status,
+  text = "",
+  payload = null,
+  headers = null,
+  signInState = "expired",
+  secret = "",
+  now = Date.now(),
+} = {}) {
+  const code = Number(status) || 0
+  const raw = String(text ?? "")
+  let data = payload
+  if (data == null && raw) {
+    try {
+      data = JSON.parse(raw)
+    } catch {}
+  }
+  const said = errorSaid(data, raw, secret)
+  const passthrough = {}
+  for (const name of ERROR_PASSTHROUGH_HEADERS) {
+    const value = headerValueOf(headers, name)
+    if (value) passthrough[name] = redactText(value)
+  }
+  const kept = signInState === "renewed" ? "renewed" : "kept"
+
+  if (code === 401) {
+    return {
+      status: 401,
+      code: "sign_in_expired",
+      type: "authentication_error",
+      message: said || "商汤小浣熊登录态已过期，请重新登录",
+      headers: { ...passthrough, "X-Magpie-Sign-In": signInState === "kept" ? "kept" : "expired" },
+      retryAfterMs: 0,
+      cooldownMs: 0,
+    }
+  }
+  if (code === 403) {
+    const probe = said || raw
+    if (restrictedSaid(data, raw) || RISK_CONTROL_PATTERN.test(probe)) {
+      return {
+        status: 403,
+        code: "raccoon_risk_control",
+        type: "permission_error",
+        message: withHint(said, "上游风控拦截（403），不是登录失效：请降低并发、稍后再试或更换网络出口"),
+        headers: { ...passthrough, "X-Magpie-Sign-In": kept },
+        retryAfterMs: 0,
+        cooldownMs: RISK_COOLDOWN_MS,
+      }
+    }
+    if (CONTENT_FILTER_PATTERN.test(probe)) {
+      return {
+        status: 403,
+        code: "raccoon_content_filtered",
+        type: "permission_error",
+        message: withHint(said, "上游内容审核拦截（403）：请修改提问或附件后重试"),
+        headers: { ...passthrough, "X-Magpie-Sign-In": kept },
+        retryAfterMs: 0,
+        cooldownMs: 0,
+      }
+    }
+    return {
+      status: 403,
+      code: "raccoon_permission_denied",
+      type: "permission_error",
+      message: withHint(said, "当前账号没有该模型或功能的权限（403）：请确认已在小浣熊开通，或换一个模型/账号再试"),
+      headers: { ...passthrough, "X-Magpie-Sign-In": kept },
+      retryAfterMs: 0,
+      cooldownMs: 0,
+    }
+  }
+  if (code === 429) {
+    const rawMs = retryAfterMsOf(headers, now)
+    const cooldownMs = Math.min(MAX_COOLDOWN_MS, Math.max(1000, rawMs > 0 ? rawMs : RATE_COOLDOWN_MS))
+    const retrySeconds = Math.max(1, Math.ceil((rawMs > 0 ? rawMs : cooldownMs) / 1000))
+    return {
+      status: 429,
+      code: "rate_limited",
+      type: "rate_limited",
+      message: withHint(said || "上游返回 429", `上游限流，请约 ${retrySeconds} 秒后再试`),
+      headers: { ...passthrough, "retry-after": String(retrySeconds), "X-Magpie-Sign-In": kept },
+      retryAfterMs: rawMs,
+      cooldownMs,
+    }
+  }
+  if (code >= 500) {
+    const hint =
+      code === 504
+        ? "商汤小浣熊上游请求超时，请稍后重试"
+        : code === 503
+          ? "商汤小浣熊上游服务暂时不可用，请稍后重试"
+          : "商汤小浣熊上游服务异常，请稍后重试"
+    const errorCode = code === 504 ? "upstream_timeout" : code === 503 ? "upstream_unavailable" : "upstream_error"
+    return {
+      status: code,
+      code: errorCode,
+      type: errorCode,
+      message: withHint(said, hint),
+      headers: { ...passthrough, "X-Magpie-Sign-In": kept },
+      retryAfterMs: 0,
+      cooldownMs: 0,
+    }
+  }
+  return null
+}
+
+function classifyThrownError(err, { signInState = "kept" } = {}) {
+  const name = String(err?.name ?? "")
+  const code = String(err?.code ?? "")
+  const kept = signInState === "renewed" ? "renewed" : "kept"
+  const isTimeout =
+    name === "TimeoutError" ||
+    code === "first_byte_timeout" ||
+    code === "stream_first_chunk_timeout" ||
+    code === "stream_idle_timeout" ||
+    /timeout/i.test(name)
+  if (isTimeout) {
+    const rawMessage = redactText(err?.message ?? "")
+    const message = /[一-鿿]/.test(rawMessage)
+      ? rawMessage.includes("请稍后重试")
+        ? rawMessage
+        : `${rawMessage}，请稍后重试`
+      : "等待商汤小浣熊响应超时，请稍后重试"
+    return {
+      status: 504,
+      code: "upstream_timeout",
+      type: "upstream_timeout",
+      message,
+      headers: { "X-Magpie-Sign-In": kept },
+      retryAfterMs: 0,
+      cooldownMs: 0,
+    }
+  }
+  if (name === "AbortError" || code === "ABORT_ERR" || code === "request_aborted") {
+    return {
+      status: 499,
+      code: "request_aborted",
+      type: "request_aborted",
+      message: "请求已取消（客户端中断或超时中止）",
+      headers: { "X-Magpie-Sign-In": kept },
+      retryAfterMs: 0,
+      cooldownMs: 0,
+    }
+  }
+  return {
+    status: 502,
+    code: "upstream_error",
+    type: "upstream_error",
+    message: `请求商汤小浣熊失败：${redactText(err?.message ?? err)}（上游暂时不可用，请稍后重试）`,
+    headers: { "X-Magpie-Sign-In": kept },
+    retryAfterMs: 0,
+    cooldownMs: 0,
+  }
+}
+
+function thrownErrorResponse(err, opts = {}) {
+  const info = classifyThrownError(err, opts)
+  return jsonErrorResponse(info.status, info, info.headers)
+}
+
+async function decorateUpstreamError(res, { signInState = "kept", secret = "", accountKey = "", now = Date.now() } = {}) {
+  if (!(res.status >= 400)) return null
+  if (res.status === 429) {
+    const restricted = await restrictedAnswer(res, signInState, secret)
+    if (restricted) return restricted
+  }
+  if (!(res.status === 401 || res.status === 403 || res.status === 429 || res.status >= 500)) return null
+  let text = ""
+  try {
+    text = await res.clone().text()
+  } catch {}
+  let payload = null
+  try {
+    payload = text ? JSON.parse(text) : null
+  } catch {}
+  const info = classifyUpstreamError({ status: res.status, text, payload, headers: res.headers, signInState, secret, now })
+  if (!info) return null
+  if (info.cooldownMs > 0 && accountKey) noteAccountCooldown(accountKey, info.cooldownMs, now)
+  try {
+    res.body?.cancel().catch(() => {})
+  } catch {}
+  const headers = new Headers(info.headers)
+  headers.set("Content-Type", "application/json; charset=utf-8")
+  return new Response(JSON.stringify({ error: { message: redactText(info.message), type: info.type, code: info.code, status: info.status } }), {
+    status: info.status,
+    headers,
+  })
+}
+
+// fetchWithFirstByteTimeout bounds the wait for response headers (the first
+// packet of a streaming chat) without ever bounding the whole answer; the
+// returned cleanup() drops the caller-signal listener once the body is done.
+async function fetchWithFirstByteTimeout(fetchImpl, url, init = {}, timeoutMs = 0) {
+  const outer = init?.signal
+  const ctrl = new AbortController()
+  let timedOut = false
+  let timer = null
+  const onOuterAbort = () => {
+    try {
+      ctrl.abort(outer.reason ?? new DOMException("The operation was aborted", "AbortError"))
+    } catch {
+      try {
+        ctrl.abort()
+      } catch {}
+    }
+  }
+  if (outer) {
+    if (outer.aborted) onOuterAbort()
+    else outer.addEventListener?.("abort", onOuterAbort, { once: true })
+  }
+  if (timeoutMs > 0) {
+    timer = setTimeout(() => {
+      timedOut = true
+      try {
+        ctrl.abort(new DOMException("first byte timeout", "TimeoutError"))
+      } catch {
+        try {
+          ctrl.abort()
+        } catch {}
+      }
+    }, timeoutMs)
+    timer.unref?.()
+  }
+  const cleanup = () => {
+    if (timer) clearTimeout(timer)
+    timer = null
+    outer?.removeEventListener?.("abort", onOuterAbort)
+  }
+  try {
+    const res = await fetchImpl(url, { ...init, signal: ctrl.signal })
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
+    }
+    return { res, cleanup }
+  } catch (e) {
+    cleanup()
+    if (timedOut) {
+      const err = new Error(`等待商汤小浣熊响应首包超时（${timeoutSpan(timeoutMs)}）`)
+      err.name = "TimeoutError"
+      err.code = "first_byte_timeout"
+      throw err
+    }
+    throw e
+  }
 }
 
 // ---- Usage, Check-in & Onboarding -------------------------------------------
 
-async function apiGetJson(path, token, extraHeaders = {}, method = "GET") {
+async function apiGetJson(path, token, extraHeaders = {}, method = "GET", body) {
   const res = await fetch(`${mainOrigin()}${path}`, {
     method,
     headers: {
@@ -1153,6 +1869,7 @@ async function apiGetJson(path, token, extraHeaders = {}, method = "GET") {
       Authorization: "Bearer " + stripBearer(token),
       ...extraHeaders,
     },
+    ...(body === undefined ? {} : { body }),
     signal: AbortSignal.timeout(20_000),
   })
   const text = await res.text()
@@ -1168,7 +1885,7 @@ async function apiGetJson(path, token, extraHeaders = {}, method = "GET") {
   }
   if (!res.ok) throw new Error(vendorSaid(payload, `HTTP ${res.status}`, text, stripBearer(token)))
   if (typeof payload?.code === "number" && payload.code !== 0) {
-    const err = new Error(vendorErrorText(payload, `code=${payload.code}`))
+    const err = new Error(maskSaid(vendorErrorText(payload, `code=${payload.code}`), stripBearer(token)))
     if (payload.code === 200001 || payload.code === 200003) {
       err.status = 401
       err.signIn = "expired"
@@ -1703,6 +2420,270 @@ function setClaimWait(account, day) {
   } catch {}
 }
 
+const CLAIM_SCENE_ID = "1pkmy0x3"
+const CLAIM_SCENE_PREFIX = "hk1r5l"
+const DAILY_CLAIM_PREPARE = "/api/web/points/v2/daily-claim/prepare"
+const DAILY_CLAIM = "/api/web/points/v2/daily-claim"
+
+// CHECKIN_CAPTCHA_RECHECK_MS is when a check-in that found today's grant
+// waiting behind the captcha is asked again: long enough that the automatic
+// path is not preparing a claim all day, short enough that a vendor that goes
+// back to paying on its own is noticed the same day.
+const CHECKIN_CAPTCHA_RECHECK_MS = 2 * 60 * 60_000
+
+const CLAIM_PAGE_PORTS = [3470, 3471, 3472, 3473, 3474]
+let claimPage = null
+
+// The page's port and key outlive the process (2026-12-11: magpie restarted at
+// 06:35 and the check-in's cached message still carried the 06:13 url, which
+// by then answered nothing). Reading them back from disk lets that url serve
+// again instead of greeting the user with a refused connection.
+const claimPageFile = () => join(dirname(topBalanceFile()), "raccoon-claim-page.json")
+
+function readClaimPageSaved() {
+  try {
+    const raw = JSON.parse(readFileSync(claimPageFile(), "utf8"))
+    const port = Math.floor(Number(raw?.port) || 0)
+    const key = typeof raw?.key === "string" ? raw.key : ""
+    if (port < 1024 || port > 65535 || !/^[0-9a-f]{18}$/.test(key)) return null
+    return { port, key }
+  } catch {
+    return null
+  }
+}
+
+function saveClaimPage(port, key) {
+  try {
+    const file = claimPageFile()
+    mkdirSync(dirname(file), { recursive: true })
+    const tmp = `${file}.${process.pid}.tmp`
+    writeFileSync(tmp, JSON.stringify({ port, key }))
+    renameSync(tmp, file)
+  } catch {}
+}
+
+// The caption the check-in lands on is the vendor's own, and magpie paints
+// that outcome with a sentence of its own ("check in in its app"), so a url
+// inside the message never reaches the user. The plugin opens the page
+// itself instead, and only while the user is likely awake or has not looked
+// at it lately: a tab at 03:00 is noise, a second tab beside one that is
+// already open is worse.
+const CLAIM_PAGE_OPEN_FROM_HOUR = 5
+const CLAIM_PAGE_OPEN_TO_HOUR = 23
+const CLAIM_PAGE_OPEN_GAP_MS = 6 * 60 * 60_000
+
+// claimPageOpenDue says whether this check-in should open the browser: in
+// the user's waking hours (Beijing), and only when neither a page-view nor an
+// earlier open is recent.
+function claimPageOpenDue(now, lastSeen, lastOpen) {
+  const hour = new Date(now + 8 * 3600_000).getUTCHours()
+  if (hour < CLAIM_PAGE_OPEN_FROM_HOUR || hour >= CLAIM_PAGE_OPEN_TO_HOUR) return false
+  if (lastOpen > 0 && now - lastOpen < CLAIM_PAGE_OPEN_GAP_MS) return false
+  if (lastSeen > 0 && now - lastSeen < CLAIM_PAGE_OPEN_GAP_MS) return false
+  return true
+}
+
+// The browser opening is on by default (the behavior since 2026-12-09).
+// Setting RACCOON_CLAIM_PAGE_AUTO_OPEN to 0/false/off/no turns it off: the
+// loopback claim page and its url in the check-in message still work, only
+// the automatic tab stops. The page never answers the captcha for the user.
+function claimAutoOpenEnabled(env = process.env) {
+  const raw = String(env?.RACCOON_CLAIM_PAGE_AUTO_OPEN ?? "").trim().toLowerCase()
+  return !["0", "false", "off", "no"].includes(raw)
+}
+
+function shouldAutoOpenClaimPage(now, lastSeen, lastOpen, env = process.env) {
+  return claimAutoOpenEnabled(env) && claimPageOpenDue(now, lastSeen, lastOpen)
+}
+
+// openInBrowser hands the url to the computer's default browser and lets go:
+// the page must outlive the process that opened it.
+function openInBrowser(url) {
+  try {
+    const [cmd, args] =
+      process.platform === "win32"
+        ? ["cmd", ["/c", "start", "", url]]
+        : process.platform === "darwin"
+          ? ["open", [url]]
+          : ["xdg-open", [url]]
+    const child = spawn(cmd, args, { detached: true, stdio: "ignore", windowsHide: true })
+    child.on("error", () => {})
+    child.unref()
+    return true
+  } catch {
+    return false
+  }
+}
+
+// claimPageHtml is the page a browser gets: the vendor's captcha SDK, one
+// button, and a sentence saying what happened. It talks only to the loopback
+// path it was served from, under the key that path carries.
+function claimPageHtml(key) {
+  return `<!doctype html>
+<html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>小浣熊 每日积分领取</title>
+<style>
+ body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;padding:32px;background:#faf9f7;color:#1f1f1d}
+ .card{max-width:520px;margin:0 auto;background:#fff;border:1px solid #e6e3dd;border-radius:16px;padding:28px}
+ h1{font-size:18px;margin:0 0 8px}
+ p{font-size:14px;line-height:1.7;color:#55524d;margin:0 0 16px}
+ button{font:inherit;font-size:15px;padding:10px 20px;border-radius:10px;border:0;background:#6d4aff;color:#fff;cursor:pointer}
+ #result{margin-top:18px;font-size:14px;line-height:1.7;white-space:pre-wrap}
+ .ok{color:#1a7f37}.err{color:#b42318}
+</style></head>
+<body><div class="card">
+<h1>小浣熊 · 领取今天的每日积分</h1>
+<p>上游把签到改成了人工验证。点下面的按钮，把滑块拖过去，剩下的提交由本机完成。</p>
+<div id="captcha-element"></div>
+<button id="claim-btn">开始验证并领取</button>
+<div id="result"></div>
+</div>
+<script src="https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js"></script>
+<script>
+var KEY = "__KEY__";
+var out = function (html, cls) { var r = document.getElementById('result'); r.className = cls || ''; r.innerHTML = html; };
+function init() {
+  if (typeof window.initAliyunCaptcha !== 'function') { out('验证码 SDK 没加载出来，检查网络后刷新。', 'err'); return false; }
+  window.initAliyunCaptcha({
+    SceneId: '__SCENE__',
+    prefix: '__PREFIX__',
+    mode: 'popup',
+    element: '#captcha-element',
+    button: '#claim-btn',
+    language: 'cn',
+    slideStyle: { width: 320, height: 40 },
+    getInstance: function () {},
+    captchaVerifyCallback: function (captchaVerifyParam) {
+      out('验证通过，正在提交领取…');
+      return fetch('/claim?k=' + KEY, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ captcha_param: captchaVerifyParam })
+      }).then(function (r) { return r.json(); }).then(function (d) {
+        if (d.ok) {
+          out('领取成功：+' + d.granted_points + ' 积分。当前可用 ' + d.available_points + ' 分。', 'ok');
+          return { captchaResult: true, bizResult: true };
+        }
+        out('没领到：' + (d.error || '未知原因'), 'err');
+        return { captchaResult: true, bizResult: false };
+      }).catch(function (e) {
+        out('提交失败：' + e.message, 'err');
+        return { captchaResult: true, bizResult: false };
+      });
+    },
+    onBizResultCallback: function () {},
+    onError: function (e) { out('验证码出错：' + e, 'err'); },
+    onClose: function () {}
+  });
+  return true;
+}
+init();
+</script></body></html>`
+    .replace(/__KEY__/g, key)
+    .replace(/__SCENE__/g, CLAIM_SCENE_ID)
+    .replace(/__PREFIX__/g, CLAIM_SCENE_PREFIX)
+}
+
+// ensureClaimPage binds the claim page to the first free loopback port and
+// answers its url, or "" when no port came free. The key in the url keeps a
+// stray local page from driving the claim; getToken is read per request so a
+// renewed sign-in is used without restarting the page. The port and key kept
+// from a previous process are tried first, so a url already in a check-in's
+// message still answers after a restart.
+async function ensureClaimPage(getToken) {
+  if (claimPage) return claimPage.url
+  const saved = readClaimPageSaved()
+  const key = saved?.key ?? randomBytes(9).toString("hex")
+  const ports = saved ? [saved.port, ...CLAIM_PAGE_PORTS.filter((p) => p !== saved.port)] : CLAIM_PAGE_PORTS
+  const handler = async (req, res) => {
+    const u = new URL(req.url ?? "/", "http://127.0.0.1")
+    const send = (code, body, type = "application/json; charset=utf-8") => {
+      res.writeHead(code, { "Content-Type": type, "Cache-Control": "no-store" })
+      res.end(typeof body === "string" ? body : JSON.stringify(body))
+    }
+    if (u.searchParams.get("k") !== key) return send(403, { error: "forbidden" })
+    if (req.method === "GET" && u.pathname === "/") {
+      if (claimPage) claimPage.seen = Date.now()
+      return send(200, claimPageHtml(key), "text/html; charset=utf-8")
+    }
+    if (req.method === "POST" && u.pathname === "/claim") {
+      let raw = ""
+      for await (const chunk of req) raw += chunk
+      let param = ""
+      try {
+        param = String(JSON.parse(raw || "{}").captcha_param ?? "")
+      } catch {}
+      if (!param) return send(400, { ok: false, error: "没有收到 captcha_param" })
+      try {
+        const token = getToken()
+        if (!token) return send(400, { ok: false, error: "没有登录态，请先在 magpie 里重新登录小浣熊" })
+        const prep = await apiGetJson(
+          DAILY_CLAIM_PREPARE,
+          token,
+          { ...desktopHeaders(), "Content-Type": "application/json" },
+          "POST",
+          "{}",
+        )
+        if (!prep?.claim_token) return send(200, { ok: false, error: "上游没有给出可领取的额度（今天可能已经领过）" })
+        const claimed = await apiGetJson(
+          DAILY_CLAIM,
+          token,
+          { ...desktopHeaders(), "Content-Type": "application/json" },
+          "POST",
+          JSON.stringify({ claim_token: prep.claim_token, captcha_param: param }),
+        )
+        if (claimed?.status === "claimed") {
+          return send(200, {
+            ok: true,
+            granted_points: Math.floor(Number(claimed.granted_points) || 0),
+            available_points: Math.floor(Number(claimed.available_points) || 0),
+          })
+        }
+        return send(200, { ok: false, error: "领取结果未确认，稍后在 magpie 里看签到状态" })
+      } catch (e) {
+        return send(200, { ok: false, error: redactText(e?.message ?? String(e)) })
+      }
+    }
+    send(404, { error: "not found" })
+  }
+  for (const port of ports) {
+    const server = createServer(handler)
+    const bound = await new Promise((resolve) => {
+      server.once("error", () => resolve(false))
+      server.listen(port, "127.0.0.1", () => resolve(true))
+    })
+    if (bound) {
+      claimPage = { url: `http://127.0.0.1:${port}/${`?k=${key}`}`, seen: 0, opened: 0 }
+      saveClaimPage(port, key)
+      return claimPage.url
+    }
+    try {
+      server.close()
+    } catch {}
+  }
+  return ""
+}
+
+// claimPageUrl is the url or nothing: a page that will not bind is no reason to
+// fail a check-in. It opens the browser too when that is due, so the slider
+// is in front of the user instead of behind a sentence magpie rewrites.
+async function claimPageUrl(getToken, pageFn = ensureClaimPage, openFn = openInBrowser) {
+  try {
+    const url = await pageFn(getToken)
+    if (!url) return { url: "", opened: false }
+    const now = Date.now()
+    let opened = false
+    if (shouldAutoOpenClaimPage(now, claimPage?.seen ?? 0, claimPage?.opened ?? 0, process.env)) {
+      opened = openFn(url)
+      if (opened && claimPage) claimPage.opened = now
+    }
+    return { url, opened }
+  } catch {
+    return { url: "", opened: false }
+  }
+}
+
 // dailyClaimOf is the day's claim as setting_info says it
 // (daily_point_claim, which client 1.3.0 reads to open its claim popup):
 // "claimable" (waits to be claimed), "claimed", or "" when the account's
@@ -1777,11 +2758,11 @@ async function performCheckIn(a, save) {
         message: `桌面端首次登录奖励 +${onboardingPts}` + (claim === "claimable" ? `；${DAILY_CLAIM_HINT}` : ""),
       }
     }
-    if (claim === "claimable") return { outcome: "captcha", message: DAILY_CLAIM_HINT }
+    if (claim === "claimable") return await captchaCheckIn(a)
     if (claim === "claimed") return { outcome: "done", message: "今日每日积分已领取" }
     return {
       outcome: "failed",
-      message: `读不到积分账单，无法确认今日是否已签到：${e?.message ?? String(e)}`,
+      message: `读不到积分账单，无法确认今日是否已签到：${redactText(e?.message ?? String(e))}`,
     }
   }
 
@@ -1816,7 +2797,7 @@ async function performCheckIn(a, save) {
       message: `${names.join(" + ") || "今日积分"} +${totalCredit}` + (claim === "claimable" ? `；${DAILY_CLAIM_HINT}` : ""),
     }
   }
-  if (claim === "claimable") return { outcome: "captcha", message: DAILY_CLAIM_HINT }
+  if (claim === "claimable") return await captchaCheckIn(a)
   if (claim === "claimed") return { outcome: "done", message: "今日每日积分已领取" }
   if (after.some((item) => String(item?.biz_type ?? "") === "daily_grant")) {
     return {
@@ -1828,6 +2809,22 @@ async function performCheckIn(a, save) {
     outcome: "inactive",
     message: "今日每日积分未入账：收入账单里还没有今天的每日发放（daily_grant）",
     until: new Date(Date.now() + CHECKIN_RECHECK_MS).toISOString(),
+  }
+}
+
+// captchaCheckIn is what a check-in answers when the day's credits wait behind
+// the vendor's slider: upstream's hint, and where the page that takes the answer
+// is. magpie drops the message for this outcome (it prints its own sentence) and
+// a card action may not carry a loopback url, which is why the page opens itself.
+async function captchaCheckIn(a, pageFn = claimPageUrl) {
+  const page = await pageFn(() => a?.access)
+  const where = page.url
+    ? `。领取页：${page.url}（本机地址，拖一次滑块就领取）`
+    : "。领取页没有起来，去客户端领。"
+  return {
+    outcome: "captcha",
+    message: DAILY_CLAIM_HINT + where,
+    until: new Date(Date.now() + CHECKIN_CAPTCHA_RECHECK_MS).toISOString(),
   }
 }
 
@@ -1884,7 +2881,7 @@ async function exchangeAuthCode(code) {
   const access = stripBearer(data?.access_token)
   const refresh = stripBearer(data?.refresh_token)
   if (!res.ok || !access || !refresh) {
-    throw new Error(vendorErrorText(payload, `换取凭证失败 (HTTP ${res.status})`))
+    throw new Error(maskSaid(vendorErrorText(payload, `换取凭证失败 (HTTP ${res.status})`), code))
   }
   return { access, refresh }
 }
@@ -1959,7 +2956,7 @@ async function browserSignIn(timeoutMs = 10 * 60 * 1000) {
       finish(await toSuccessAuth(tokens.access, tokens.refresh))
     } catch (e) {
       reply(502, "登录未完成，请返回 Magpie 查看错误并重新登录。")
-      finish({ type: "failed", error: e?.message ?? String(e) })
+      finish({ type: "failed", error: redactText(e?.message ?? String(e)) })
     }
   })
   await new Promise((resolve, reject) => {
@@ -1992,7 +2989,7 @@ function manualSignIn() {
         const tokens = parsed.direct ? parsed.direct : await exchangeAuthCode(parsed.code)
         return await toSuccessAuth(tokens.access, tokens.refresh)
       } catch (e) {
-        return { type: "failed", error: e?.message ?? String(e) }
+        return { type: "failed", error: redactText(e?.message ?? String(e)) }
       }
     },
   }
@@ -2170,10 +3167,17 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
           }
           const ms = await fetchLiveModels(token)
           if (!ms.length) return fellBack(provider.models)
-          return Object.fromEntries(ms.map((m) => [m.id, runtimeModel(provider, m)]))
+          const stale = isStaleCatalog(ms)
+          return Object.fromEntries(ms.map((m) => [m.id, stale ? { ...runtimeModel(provider, m), stale: true } : runtimeModel(provider, m)]))
         } catch {
-          // the defaults aren't this account's list: magpie keeps the one
-          // it read last, or takes the account to serve every model
+          // keep the last-good catalog before falling back to magpie's list:
+          // the defaults aren't this account's plan and may lack paid models
+          const base = llmBase()
+          if (catalogCache.models && catalogCache.origin === base) {
+            return Object.fromEntries(
+              markStale(catalogCache.models).map((m) => [m.id, { ...runtimeModel(provider, m), stale: true }]),
+            )
+          }
           return fellBack(provider.models)
         }
       },
@@ -2254,22 +3258,23 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
               ;({ a, didRenew } = await currentAuth(client, await getAuth(), false, { getAuth }))
             } catch (e) {
               const expired = e?.signIn === "expired"
-              return new Response(
-                JSON.stringify({
-                  error: {
-                    message: e?.message ?? String(e),
-                    type: expired ? "authentication_error" : "api_error",
-                  },
-                }),
+              return jsonErrorResponse(
+                expired ? 401 : 502,
                 {
-                  status: expired ? 401 : 502,
-                  headers: {
-                    "Content-Type": "application/json",
-                    "X-Magpie-Sign-In": expired ? "expired" : "kept",
-                  },
+                  message: redactText(e?.message ?? String(e)),
+                  type: expired ? "authentication_error" : "upstream_error",
+                  code: expired ? "sign_in_expired" : "auth_refresh_failed",
                 },
+                { "X-Magpie-Sign-In": expired ? "expired" : "kept" },
               )
             }
+            // A 429 or risk-control 403 cools this account locally for a short
+            // while (the 200109 three-hour rest stays magpie's), so the plugin
+            // does not send more refused requests while the window lasts.
+            const cooldownKey = cooldownKeyOf(a)
+            const coolingMs = accountCooldownRemaining(cooldownKey)
+            if (coolingMs > 0) return accountCooldownResponse(coolingMs, didRenew ? "renewed" : "kept")
+
             // The levels a model takes come from the catalog. Warm it here, and
             // again when the base URL changed, so a request that arrives before
             // any model listing still gets levelled.
@@ -2280,7 +3285,9 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
               if (levelled) bodyText = levelled
             }
 
-            const sendOnce = (cred) => {
+            const isStream = parsedBody?.stream === true
+            let streamCleanup = null
+            const sendOnce = async (cred) => {
               // the conversation is read from what the host sent; what goes
               // to Raccoon is the desktop client's own headers, never the
               // host's or the agent's (an agent's User-Agent, a stray x-api-key)
@@ -2293,27 +3300,103 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
                 const turn = turnOf(session, parsedBody)
                 if (turn) headers.set("X-RACCOON-Turn-ID", turn)
               }
-              return fetch(req ? req.url : input, {
+              const url = req ? req.url : input
+              const requestInit = {
                 ...init,
                 method: init?.method ?? req?.method ?? "POST",
                 headers,
                 body: bodyText,
-              })
+              }
+              if (isStream) {
+                // First packet (response headers): bounded, so a dead upstream
+                // does not hang the turn. The body is bounded separately by
+                // the SSE first-chunk/idle timers, never by a total cap.
+                const first = await fetchWithFirstByteTimeout(
+                  fetch,
+                  url,
+                  requestInit,
+                  envMs("RACCOON_STREAM_FIRST_MS", DEFAULT_STREAM_FIRST_MS),
+                )
+                streamCleanup = first.cleanup
+                return first.res
+              }
+              return fetch(url, requestInit)
             }
 
-            let res = await sendOnce(a)
-            if (res.status === 401 && a.refresh && a.source !== "desktop") {
-              try {
-                const retryAuth = await currentAuth(client, a, true, { getAuth })
-                a = retryAuth.a
-                didRenew = true
-                res = await sendOnce(a)
-              } catch {}
+            let res
+            try {
+              res = await sendOnce(a)
+            } catch (e) {
+              return thrownErrorResponse(e, { signInState: didRenew ? "renewed" : "kept" })
             }
-            const signInState = res.status === 401 ? "expired" : didRenew && res.ok ? "renewed" : "kept"
-            const restricted = await restrictedAnswer(res, signInState, a?.access)
-            if (restricted) return restricted
-            return rewriteSseModel(res, requestedModel, signInState)
+            // 401 is marked expired only when the sign-in really is refused:
+            // no refresh is available, the refresh endpoint itself said
+            // expired, or a freshly renewed token was refused too. A refresh
+            // that failed transiently keeps the seat (kept) so the host does
+            // not drop a sign-in that may still be good.
+            let signInExpired = false
+            if (res.status === 401) {
+              if (a.refresh && a.source !== "desktop") {
+                let refreshed = false
+                try {
+                  const retryAuth = await currentAuth(client, a, true, { getAuth })
+                  a = retryAuth.a
+                  didRenew = true
+                  refreshed = true
+                } catch (e) {
+                  signInExpired = e?.signIn === "expired"
+                }
+                if (refreshed) {
+                  try {
+                    res.body?.cancel().catch(() => {})
+                  } catch {}
+                  try {
+                    streamCleanup?.()
+                  } catch {}
+                  streamCleanup = null
+                  try {
+                    res = await sendOnce(a)
+                  } catch (e) {
+                    return thrownErrorResponse(e, { signInState: "renewed" })
+                  }
+                  signInExpired = res.status === 401
+                }
+              } else {
+                signInExpired = true
+              }
+            }
+            const signInState = res.ok
+              ? didRenew
+                ? "renewed"
+                : "kept"
+              : res.status === 401
+                ? signInExpired
+                  ? "expired"
+                  : "kept"
+                : "kept"
+            if (!res.ok) {
+              const decorated = await decorateUpstreamError(res, {
+                signInState,
+                secret: a?.access,
+                accountKey: cooldownKey,
+                now: Date.now(),
+              })
+              try {
+                streamCleanup?.()
+              } catch {}
+              if (decorated) return decorated
+              const headers = new Headers(res.headers)
+              headers.set("X-Magpie-Sign-In", signInState)
+              return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
+            }
+            const idleMs = envMs("RACCOON_STREAM_IDLE_MS", DEFAULT_STREAM_IDLE_MS)
+            const firstChunkMs = envMs("RACCOON_STREAM_FIRST_MS", DEFAULT_STREAM_FIRST_MS)
+            return rewriteSseModel(res, requestedModel, signInState, {
+              idleMs,
+              firstChunkMs,
+              knownModels: catalogCache.models ?? FALLBACK_MODELS,
+              onDone: streamCleanup ?? undefined,
+            })
           },
         }
       },
@@ -2350,7 +3433,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
           }
         } catch (e) {
           return {
-            error: e?.message ?? String(e),
+            error: redactText(e?.message ?? String(e)),
             signIn: e?.signIn === "expired" ? "expired" : "kept",
           }
         }
@@ -2379,7 +3462,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
             throw e
           }
         } catch (e) {
-          return { outcome: "failed", message: e?.message ?? String(e) }
+          return { outcome: "failed", message: redactText(e?.message ?? String(e)) }
         }
       },
       methods: [
@@ -2417,7 +3500,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
                 try {
                   return await passwordSignIn(phone, password)
                 } catch (e) {
-                  return { type: "failed", error: e?.message ?? String(e) }
+                  return { type: "failed", error: redactText(e?.message ?? String(e)) }
                 }
               },
             }
@@ -2445,6 +3528,7 @@ export const _internal = {
   hexIdToDecimal,
   extractUserId,
   extractDisplayName,
+  maskPhone,
   parseCatalog,
   normalizeRaccoonThinking,
   levelForEffort,
@@ -2453,9 +3537,52 @@ export const _internal = {
   thinkingOf,
   parseCallbackInput,
   rewriteSseModel,
+  fetchLiveModels,
+  warmCatalog,
+  fellBack,
+  catalogState,
+  resetCatalogState,
+  isStaleCatalog,
+  markStale,
+  configModels,
+  runtimeModel,
+  FALLBACK_MODELS,
+  servedEchoModelFor,
+  rewriteResponseJsonText,
+  rewriteSseDataLine,
+  patchResponsePayload,
+  syncReasoningPayload,
+  transformSseStream,
+  isDoneLine,
+  classifyUpstreamError,
+  classifyThrownError,
+  thrownErrorResponse,
+  jsonErrorResponse,
+  errorSaid,
+  retryAfterMsOf,
+  cooldownKeyOf,
+  noteAccountCooldown,
+  accountCooldownRemaining,
+  resetAccountCooldowns,
+  accountCooldownResponse,
+  decorateUpstreamError,
+  fetchWithFirstByteTimeout,
+  restrictedSaid,
+  restrictedAnswer,
+  claimAutoOpenEnabled,
+  shouldAutoOpenClaimPage,
   beijingTodayKey,
   billKey,
   dailyClaimOf,
+  claimPageHtml,
+  ensureClaimPage,
+  claimPageUrl,
+  claimPageOpenDue,
+  readClaimPageSaved,
+  saveClaimPage,
+  claimPageFile,
+  openInBrowser,
+  captchaCheckIn,
   claimWaiting,
   CLAIM_ACTION,
   CLAIM_PAGE,
@@ -2466,6 +3593,7 @@ export const _internal = {
   desktopOnboardingSettled,
   maskSaid,
   replySaid,
+  vendorSaid,
   renewed,
   renewing,
 }
