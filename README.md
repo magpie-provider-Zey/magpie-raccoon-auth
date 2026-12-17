@@ -4,7 +4,7 @@
 
 # 商汤小浣熊 for magpie
 
-### 每日积分改手动领之后：四种登录方式、13 个模型按目录同步，签到静默自动领取，失败回落到领取页。
+### 每日积分静默自动领取：四种登录方式、13 个模型按目录同步，失败回落到领取页。
 
 [![version](https://img.shields.io/badge/version-0.1.34-111111)](CHANGELOG.md)
 [![channel](https://img.shields.io/badge/channel-Raccoon%20web-2f81f7)](#通道)
