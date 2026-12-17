@@ -60,6 +60,29 @@ test("rewriteResponseJsonText: rewrites known echo and double-writes reasoning",
   assert.equal(out.choices[0].message.reasoning_content, "think")
 })
 
+test("rewriteResponseJsonText / rewriteSseDataLine: apiId request echoes the catalog public id; real swap passes", () => {
+  const apiId = "sn-deepseek-v4-1-flash-1214"
+  const jsonIn = JSON.stringify({ model: apiId, choices: [{ message: { content: "ok" } }] })
+  assert.equal(JSON.parse(I.rewriteResponseJsonText(jsonIn, apiId)).model, "deepseek-v4.1-flash-1214")
+  const displayIn = JSON.stringify({ model: "DeepSeek V4.1 Flash 1214", choices: [{ message: { content: "ok" } }] })
+  assert.equal(JSON.parse(I.rewriteResponseJsonText(displayIn, apiId)).model, "deepseek-v4.1-flash-1214")
+  const line = `data: ${JSON.stringify({ model: "sn-kimi-k3-1-pro", choices: [{ delta: { content: "x" } }] })}`
+  assert.equal(JSON.parse(I.rewriteSseDataLine(line, "sn-kimi-k3-1-pro").slice(6)).model, "kimi-k3.1-pro")
+  const swapIn = JSON.stringify({ model: "sn-kimi-k3-1-pro", choices: [{ message: { content: "ok" } }] })
+  assert.equal(JSON.parse(I.rewriteResponseJsonText(swapIn, apiId)).model, "sn-kimi-k3-1-pro")
+})
+
+test("rewriteSseModel JSON: apiId request echoes the catalog public id, unknown stays", async () => {
+  const body = JSON.stringify({ model: "sn-kimi-k3-1-pro", choices: [{ message: { content: "ok" } }] })
+  const res = await I.rewriteSseModel(
+    new Response(body, { status: 200, headers: { "content-type": "application/json" } }),
+    "sn-kimi-k3-1-pro",
+    "kept",
+  )
+  const out = await res.json()
+  assert.equal(out.model, "kimi-k3.1-pro")
+})
+
 test("rewriteResponseJsonText: unknown model stays visible; lone reasoning gets reasoning_content", () => {
   const input = JSON.stringify({ model: "mystery-model", choices: [{ message: { reasoning: "r" } }] })
   const out = JSON.parse(I.rewriteResponseJsonText(input, "sn-glm-5-3"))

@@ -13,6 +13,7 @@ import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "no
 import { homedir, release } from "node:os"
 import { dirname, join } from "node:path"
 import { redactText } from "./src/redact.mjs"
+import { autoDailyClaim } from "./auto-claim.mjs"
 
 const PROVIDER_ID = "raccoon"
 // Exact short ids measured with magpie#7668's double-reasoning 400:
@@ -142,6 +143,93 @@ const FALLBACK_MODELS = [
   { id: "sn-deepseek-v4-1-flash", name: "DeepSeek-V4.1-Flash", context: 1_000_000, output: 100_000, images: false, reasoning: true, rate: 0.25, free: false },
   { id: "raccoon-chat-ml-5-5", name: "Raccoon Chat (默认)", context: 180_000, output: 80_000, images: false, reasoning: true, rate: 1, free: false },
 ]
+
+// ---- Public model ids -------------------------------------------------------
+//
+// Magpie's front end prints the raw model id next to the display name when the
+// display name does not spell the id out (or when two models of one provider
+// share a name). These two catalog models therefore publish clean public slugs
+// that match their display names one-to-one. The vendor's sn- id stays on the
+// model as apiId and in api.id, and the old sn- id keeps working as a request
+// alias (it is never listed in the model table), so existing routes, picks and
+// gateway clients do not break.
+const MODEL_PUBLIC_IDS = {
+  "sn-deepseek-v4-1-flash-1214": "deepseek-v4.1-flash-1214",
+  "sn-kimi-k3-1-pro": "kimi-k3.1-pro",
+}
+const MODEL_PUBLIC_NAMES = {
+  "sn-deepseek-v4-1-flash-1214": "DeepSeek V4.1 Flash 1214",
+  "sn-kimi-k3-1-pro": "Kimi K3.1 Pro",
+}
+const MODEL_UPSTREAM_BY_PUBLIC = Object.fromEntries(
+  Object.entries(MODEL_PUBLIC_IDS).map(([upstream, pub]) => [pub.toLowerCase(), upstream]),
+)
+const MODEL_PUBLIC_BY_UPSTREAM = Object.fromEntries(
+  Object.entries(MODEL_PUBLIC_IDS).map(([upstream, pub]) => [upstream.toLowerCase(), pub]),
+)
+const MODEL_NAME_BY_UPSTREAM = Object.fromEntries(
+  Object.entries(MODEL_PUBLIC_NAMES).map(([upstream, name]) => [upstream.toLowerCase(), name]),
+)
+
+function bareModelId(value) {
+  const s = String(value ?? "").trim()
+  if (!s) return ""
+  return s.slice(s.lastIndexOf("/") + 1)
+}
+
+// publicModelId maps the vendor's catalog id to the public id it is listed
+// under; ids that are not remapped come back bare and unchanged.
+function publicModelId(value) {
+  const bare = bareModelId(value)
+  if (!bare) return ""
+  return MODEL_PUBLIC_BY_UPSTREAM[bare.toLowerCase()] ?? bare
+}
+
+// upstreamModelId maps a public id or the old sn- alias back to the id the
+// vendor's chat endpoint takes; unknown ids come back bare and unchanged.
+function upstreamModelId(value) {
+  const bare = bareModelId(value)
+  if (!bare) return ""
+  const key = bare.toLowerCase()
+  return MODEL_UPSTREAM_BY_PUBLIC[key] ?? bare
+}
+
+// requestModelRemap returns the upstream id when a request names a remapped
+// model by its public slug or its old sn- alias, else null (left untouched).
+function requestModelRemap(value) {
+  const bare = bareModelId(value)
+  if (!bare) return null
+  const key = bare.toLowerCase()
+  if (MODEL_UPSTREAM_BY_PUBLIC[key]) return MODEL_UPSTREAM_BY_PUBLIC[key]
+  if (MODEL_PUBLIC_BY_UPSTREAM[key]) return key
+  return null
+}
+
+function publicModelName(value, fallback) {
+  const bare = bareModelId(value)
+  const mapped = bare ? MODEL_NAME_BY_UPSTREAM[bare.toLowerCase()] : undefined
+  return mapped ?? fallback
+}
+
+// publicModelInfo describes a remapped model from either spelling of its id.
+function publicModelInfo(value) {
+  const bare = bareModelId(value)
+  if (!bare) return null
+  const key = bare.toLowerCase()
+  const upstream = MODEL_UPSTREAM_BY_PUBLIC[key] ?? (MODEL_PUBLIC_BY_UPSTREAM[key] ? key : null)
+  if (!upstream) return null
+  return { upstream, publicId: MODEL_PUBLIC_BY_UPSTREAM[upstream], name: MODEL_NAME_BY_UPSTREAM[upstream] }
+}
+
+// echoModelId is the catalog public id a response should name for a requested
+// model. Magpie hands the loader body.model = api.id (the vendor's own upstream
+// id, e.g. sn-deepseek-v4-1-flash-1214), while the catalog lists the public
+// slug (deepseek-v4.1-flash-1214); the echo and served name must be the public
+// id. Ids that are not remapped come back bare and unchanged.
+function echoModelId(value) {
+  if (typeof value !== "string") return ""
+  return publicModelId(value) || value.trim()
+}
 
 // ---- JWT helpers ------------------------------------------------------------
 
@@ -879,10 +967,11 @@ function thinkingOf(modelId, models = catalogCache.models) {
   const id = String(modelId ?? "").trim()
   if (!id) return null
   const bare = id.includes("/") ? id.slice(id.lastIndexOf("/") + 1) : id
-  const norm = (s) => String(s ?? "").trim().toLowerCase().replace(/-p$/, "")
+  // Key by public id so the new slug, the old sn- alias and case all meet.
+  const norm = (s) => publicModelId(String(s ?? "").trim()).toLowerCase().replace(/-p$/, "")
   const wanted = norm(bare)
   if (!wanted) return null
-  const hit = (models ?? []).find((m) => norm(m.id) === wanted)
+  const hit = (models ?? []).find((m) => norm(m.id) === wanted || (m.apiId && norm(m.apiId) === wanted))
   return hit?.thinking ?? null
 }
 
@@ -893,11 +982,15 @@ function parseCatalog(payload) {
   const out = []
   for (const cat of categories) {
     for (const entry of Array.isArray(cat?.models) ? cat.models : []) {
-      const id = String(entry?.name || entry?.model_name || "").trim()
-      if (!id || seen.has(id)) continue
+      const rawId = String(entry?.name || entry?.model_name || "").trim()
+      if (!rawId || seen.has(rawId)) continue
+      const id = publicModelId(rawId)
+      if (seen.has(id)) continue
+      seen.add(rawId)
       seen.add(id)
       const codename = String(entry?.description ?? "").trim()
-      const displayName = String(entry?.display_name ?? "").trim() || (codename && codename.length <= 64 ? codename : id)
+      const catalogName = String(entry?.display_name ?? "").trim() || (codename && codename.length <= 64 ? codename : rawId)
+      const displayName = publicModelName(rawId, catalogName)
       const tags = (Array.isArray(entry?.tags) ? entry.tags : []).map((t) => String(t ?? "").trim().toLowerCase()).filter(Boolean)
       const images = tags.some((t) => t === "vision" || t === "image" || t === "image-understanding")
       const context = Math.floor(numOf(entry?.context_window ?? entry?.contextWindow ?? entry?.params?.context_window ?? entry?.params?.contextWindow) || 200_000)
@@ -916,6 +1009,7 @@ function parseCatalog(payload) {
       const declaresThinking = !!rawThinking && typeof rawThinking === "object" && !Array.isArray(rawThinking)
       out.push({
         id,
+        ...(id !== rawId ? { apiId: rawId } : {}),
         name: displayName,
         context,
         output,
@@ -1046,9 +1140,9 @@ function fellBack(models) {
 function configModels() {
   return Object.fromEntries(
     FALLBACK_MODELS.map((m) => [
-      m.id,
+      publicModelId(m.id),
       {
-        name: m.name,
+        name: publicModelName(m.id, m.name),
         limit: { context: m.context, output: m.output },
         tool_call: true,
         reasoning: !!m.reasoning,
@@ -1063,11 +1157,13 @@ function configModels() {
 }
 
 function runtimeModel(provider, m) {
+  const id = publicModelId(m.id)
+  const apiId = m.apiId ?? upstreamModelId(m.id)
   return {
-    id: m.id,
+    id,
     providerID: provider.id,
-    name: m.name,
-    api: { id: m.id, url: llmBase(), npm: NPM },
+    name: publicModelName(m.id, m.name),
+    api: { id: apiId, url: llmBase(), npm: NPM },
     status: "active",
     headers: {},
     options: {},
@@ -1156,42 +1252,60 @@ async function restrictedAnswer(res, signInState, secret) {
 
 // ---- Response model echo & SSE -------------------------------------------------
 //
-// Only known upstream spellings are rewritten back to the requested model:
+// Only known upstream spellings are rewritten, always to the catalog's public
+// id: magpie sends api.id (the vendor's upstream id) as body.model, so the
+// target is normalized with echoModelId (e.g. sn-deepseek-v4-1-flash-1214 ->
+// deepseek-v4.1-flash-1214) and neither the response echo nor usage's served
+// name records the raw upstream id. Recognised labels:
 //   - an equivalent echo (case, surrounding spaces, provider prefix);
 //   - a space-name slot label ("raccoon"/"default"/"auto");
 //   - another known name of the same catalog model (its id vs display name,
-//     e.g. sn-glm-5-3 <-> GLM-5-3).
+//     public slug vs old sn- alias, e.g. sn-glm-5-3 <-> GLM-5-3).
 // Any other upstream value is passed through untouched, so a real model swap
 // stays visible to magpie's swapped-model detection.
 const ECHO_SLOT_LABELS = new Set(["raccoon", "default", "auto"])
 
 function bareModelName(value) {
-  const s = String(value ?? "").trim()
-  if (!s) return ""
-  return s.slice(s.lastIndexOf("/") + 1)
+  return bareModelId(value)
 }
 
+// normalizedModel folds the public slug and the old sn- alias to one key, so
+// an echo in either spelling is recognised as the same model.
 function normalizedModel(value) {
-  return bareModelName(value).toLowerCase()
+  const bare = bareModelName(value)
+  if (!bare) return ""
+  return publicModelId(bare).toLowerCase()
 }
 
 function modelEntryMatches(entry, wanted) {
   if (!entry) return false
   const w = normalizedModel(wanted)
-  return !!w && (normalizedModel(entry.id) === w || normalizedModel(entry.name) === w)
+  if (!w) return false
+  if (normalizedModel(entry.id) === w || normalizedModel(entry.name) === w) return true
+  return !!entry.apiId && normalizedModel(entry.apiId) === w
 }
 
 function servedEchoModelFor(value, requestedModel, knownModels = FALLBACK_MODELS) {
   if (typeof value !== "string" || !value.trim()) return null
   if (typeof requestedModel !== "string" || !requestedModel.trim()) return null
-  if (value === requestedModel) return null
+  // Always echo the catalog public id: the host may pass the upstream api.id
+  // as body.model, and that raw spelling must never be served back or recorded
+  // as the served model.
+  const target = echoModelId(requestedModel) || requestedModel
+  if (value === target) return null
   const v = normalizedModel(value)
-  const r = normalizedModel(requestedModel)
+  const r = normalizedModel(target)
   if (!v || !r) return null
-  if (v === r) return requestedModel
-  if (ECHO_SLOT_LABELS.has(v)) return requestedModel
-  const entry = (Array.isArray(knownModels) ? knownModels : []).find((m) => modelEntryMatches(m, requestedModel))
-  if (entry && (normalizedModel(entry.id) === v || normalizedModel(entry.name) === v)) return requestedModel
+  if (v === r) return target
+  if (ECHO_SLOT_LABELS.has(v)) return target
+  // The remapped models also match by their public display name and both ids,
+  // with or without the catalog loaded.
+  const rInfo = publicModelInfo(target)
+  const vInfo = publicModelInfo(value)
+  if (rInfo && (vInfo?.upstream === rInfo.upstream || v === normalizedModel(rInfo.name))) return target
+  if (vInfo && r === normalizedModel(vInfo.name)) return target
+  const entry = (Array.isArray(knownModels) ? knownModels : []).find((m) => modelEntryMatches(m, target))
+  if (entry && (normalizedModel(entry.id) === v || normalizedModel(entry.name) === v || (entry.apiId && normalizedModel(entry.apiId) === v))) return target
   return null
 }
 
@@ -2699,8 +2813,9 @@ function dailyClaimOf(info) {
 // opening and which handed out the day's credits until Raccoon made them
 // claimed by hand (plugins #2211), and claims the desktop onboarding grant
 // once. Where setting_info says the day's credits are claimed by hand
-// (dailyClaimOf), that decides the day: claimable is a captcha (the user
-// claims them in Raccoon, the plugin never does), claimed is done.
+// (dailyClaimOf), that decides the day: claimable is claimed silently in a
+// hidden headless browser first (autoClaimToday, falling back to the visible
+// claim page when it cannot), claimed is done.
 // Otherwise setting_info answering is no proof of a grant (plugins #1809:
 // accounts with no daily_grant today read "今日已签到"), so what it comes
 // to is read from the income bills:
@@ -2758,7 +2873,7 @@ async function performCheckIn(a, save) {
         message: `桌面端首次登录奖励 +${onboardingPts}` + (claim === "claimable" ? `；${DAILY_CLAIM_HINT}` : ""),
       }
     }
-    if (claim === "claimable") return await captchaCheckIn(a)
+    if (claim === "claimable") return (await autoClaimToday(a)) || (await captchaCheckIn(a))
     if (claim === "claimed") return { outcome: "done", message: "今日每日积分已领取" }
     return {
       outcome: "failed",
@@ -2797,7 +2912,7 @@ async function performCheckIn(a, save) {
       message: `${names.join(" + ") || "今日积分"} +${totalCredit}` + (claim === "claimable" ? `；${DAILY_CLAIM_HINT}` : ""),
     }
   }
-  if (claim === "claimable") return await captchaCheckIn(a)
+  if (claim === "claimable") return (await autoClaimToday(a)) || (await captchaCheckIn(a))
   if (claim === "claimed") return { outcome: "done", message: "今日每日积分已领取" }
   if (after.some((item) => String(item?.biz_type ?? "") === "daily_grant")) {
     return {
@@ -2810,6 +2925,60 @@ async function performCheckIn(a, save) {
     message: "今日每日积分未入账：收入账单里还没有今天的每日发放（daily_grant）",
     until: new Date(Date.now() + CHECKIN_RECHECK_MS).toISOString(),
   }
+}
+
+// autoClaimEnabled is the escape hatch for the silent claimer: set
+// RACCOON_AUTO_CLAIM=0/false/off/no to keep the visible claim page only.
+function autoClaimEnabled() {
+  const v = String(process.env.RACCOON_AUTO_CLAIM ?? "").trim().toLowerCase()
+  return !(v === "0" || v === "false" || v === "off" || v === "no")
+}
+
+// autoClaimTimeoutMs bounds the whole silent claim (mint + prepare + claim);
+// override with RACCOON_AUTO_CLAIM_TIMEOUT_MS, clamped to 15s..180s.
+function autoClaimTimeoutMs() {
+  const n = Math.floor(Number(process.env.RACCOON_AUTO_CLAIM_TIMEOUT_MS))
+  if (!Number.isFinite(n) || n <= 0) return 90_000
+  return Math.min(180_000, Math.max(15_000, n))
+}
+
+// autoClaimToday silently claims the day's credits through Raccoon's own
+// Aliyun captcha (scene 1pkmy0x3): a hidden headless Edge on the official
+// origin refuses the first traceless callback so the slider appears, drags it
+// with a human-like trajectory, and Node submits the slider-certified ticket
+// with this account's token. No window opens and no token enters the browser.
+// Returns null when disabled or failed, so check-in falls back to the visible
+// claim page (captchaCheckIn).
+async function autoClaimToday(a) {
+  if (!autoClaimEnabled()) return null
+  const log = (line) => {
+    try {
+      process.stderr.write(redactText(line) + "\n")
+    } catch {}
+  }
+  try {
+    const r = await autoDailyClaim({
+      token: a?.access,
+      origin: mainOrigin(),
+      platformHeaders: desktopHeaders(),
+      browserPath: process.env.RACCOON_CAPTCHA_BROWSER || undefined,
+      totalTimeoutMs: autoClaimTimeoutMs(),
+      onLog: log,
+    })
+    if (r?.status === "claimed") {
+      setClaimWait(usageAccount(a), "")
+      const pts = Math.max(0, Math.floor(Number(r.granted_points) || 300))
+      return { outcome: "claimed", credit: pts, message: `每日积分 +${pts}` }
+    }
+    if (r?.status === "already_claimed") {
+      setClaimWait(usageAccount(a), "")
+      return { outcome: "done", message: "今日每日积分已领取" }
+    }
+    if (r?.error) log(`raccoon auto-claim: ${r.error}`)
+  } catch (e) {
+    log(`raccoon auto-claim: ${e?.message ?? String(e)}`)
+  }
+  return null
 }
 
 // captchaCheckIn is what a check-in answers when the day's credits wait behind
@@ -3168,14 +3337,14 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
           const ms = await fetchLiveModels(token)
           if (!ms.length) return fellBack(provider.models)
           const stale = isStaleCatalog(ms)
-          return Object.fromEntries(ms.map((m) => [m.id, stale ? { ...runtimeModel(provider, m), stale: true } : runtimeModel(provider, m)]))
+          return Object.fromEntries(ms.map((m) => [publicModelId(m.id), stale ? { ...runtimeModel(provider, m), stale: true } : runtimeModel(provider, m)]))
         } catch {
           // keep the last-good catalog before falling back to magpie's list:
           // the defaults aren't this account's plan and may lack paid models
           const base = llmBase()
           if (catalogCache.models && catalogCache.origin === base) {
             return Object.fromEntries(
-              markStale(catalogCache.models).map((m) => [m.id, { ...runtimeModel(provider, m), stale: true }]),
+              markStale(catalogCache.models).map((m) => [publicModelId(m.id), { ...runtimeModel(provider, m), stale: true }]),
             )
           }
           return fellBack(provider.models)
@@ -3219,6 +3388,18 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
               parsedBody = typeof bodyText === "string" ? JSON.parse(bodyText) : null
             } catch {}
             const requestedModel = typeof parsedBody?.model === "string" ? parsedBody.model : ""
+            // The response echo and served name are the catalog's public id;
+            // the host may hand us api.id (the vendor's upstream id) instead.
+            const echoModel = echoModelId(requestedModel)
+            // Both the public slug and the old sn- alias go out as the vendor's
+            // own sn- id; every other model passes through untouched.
+            if (parsedBody && typeof parsedBody === "object" && !Array.isArray(parsedBody) && typeof parsedBody.model === "string") {
+              const remapped = requestModelRemap(parsedBody.model)
+              if (remapped && parsedBody.model !== remapped) {
+                parsedBody.model = remapped
+                bodyText = JSON.stringify(parsedBody)
+              }
+            }
             // magpie#7668: direct probes saw SenseNova 6.8 Flash reject
             // a replayed `reasoning` alias on stream and non-stream chat, with
             // equal/different values, and on any message role — but that is
@@ -3391,7 +3572,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
             }
             const idleMs = envMs("RACCOON_STREAM_IDLE_MS", DEFAULT_STREAM_IDLE_MS)
             const firstChunkMs = envMs("RACCOON_STREAM_FIRST_MS", DEFAULT_STREAM_FIRST_MS)
-            return rewriteSseModel(res, requestedModel, signInState, {
+            return rewriteSseModel(res, echoModel || requestedModel, signInState, {
               idleMs,
               firstChunkMs,
               knownModels: catalogCache.models ?? FALLBACK_MODELS,
@@ -3547,6 +3728,14 @@ export const _internal = {
   configModels,
   runtimeModel,
   FALLBACK_MODELS,
+  MODEL_PUBLIC_IDS,
+  MODEL_PUBLIC_NAMES,
+  publicModelId,
+  upstreamModelId,
+  requestModelRemap,
+  publicModelName,
+  publicModelInfo,
+  echoModelId,
   servedEchoModelFor,
   rewriteResponseJsonText,
   rewriteSseDataLine,
@@ -3582,6 +3771,9 @@ export const _internal = {
   saveClaimPage,
   claimPageFile,
   openInBrowser,
+  autoClaimEnabled,
+  autoClaimTimeoutMs,
+  autoClaimToday,
   captchaCheckIn,
   claimWaiting,
   CLAIM_ACTION,

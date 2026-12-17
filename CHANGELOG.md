@@ -1,5 +1,28 @@
 # CHANGELOG
 
+## 0.1.34-local.20261217-r6 — 2026-12-17 响应 model 回显归一为目录公开 id
+
+- 根因：magpie 传给插件 loader 的 `body.model` 是 `api.id`（上游真实 id，如 `sn-deepseek-v4-1-flash-1214` / `sn-kimi-k3-1-pro`）；loader 把原始 `requestedModel` 交给 `rewriteSseModel`，上游回显同值时 `servedEchoModelFor` 返回 null，响应 `model` 与 `usage.jsonl` 的 `served` 保留原始上游 id。
+- 修复：新增 `echoModelId`（经 `publicModelId` 归一），`servedEchoModelFor` 与 loader 传入 `rewriteSseModel` 的回显目标统一为目录公开 id（`deepseek-v4.1-flash-1214` / `kimi-k3.1-pro`）；出站映射 `requestModelRemap` 与思考档位逻辑不变；仅改写同模型等价标签（公开 slug、旧 `sn-` 别名、显示名、槽位名），真正不同的模型继续透传。
+- 测试：`tests/model-ids.test.mjs` 更新旧别名回显断言并新增网关 `apiId` 非流式 / 流式回显公开 id、真实换模型放行用例；`tests/echo-sse.test.mjs` 新增 `apiId` 归一用例；`node --test` 113 → 118 项全过；`scripts/check.mjs` 增加 `function echoModelId` 标记。
+- 补丁集更新：`raccoon-0.1.34-to-local.patch`、`reapply.ps1`、`README.md`、`manifest-snippet.json`、`SHA256SUMS.txt`；改前备份 `backup-20261217-echo/`。
+
+## 0.1.34-local.20261217-r5 — 2026-12-17 静默自动领取每日积分
+
+- 新增 `auto-claim.mjs`（零 npm 依赖）：无窗口 Edge 在官方域名加载阿里云验证码，首次回调返回失败逼出滑块，用拟人轨迹拖过后取得滑块票据；Node 用本账号 token 调 `daily-claim/prepare` + `daily-claim`，`1000201` 重试、`1000204` 视为今日已领取；总预算 90 秒、最多 4 次，结束清理自己的子进程和临时目录。
+- `performCheckIn` 在 `claimable` 时先调用 `autoClaimToday`，成功记 `claimed`/`done` 并清掉待领取按钮状态；关闭或失败回落到可见领取页 `captchaCheckIn`，仍如实返回 `captcha`。
+- 新环境变量：`RACCOON_AUTO_CLAIM`（关闭开关）、`RACCOON_CAPTCHA_BROWSER`（浏览器路径）、`RACCOON_AUTO_CLAIM_TIMEOUT_MS`（超时）。
+- 新增 `tests/auto-claim.test.mjs`（6 项）；`node --test` 107 → 113 项全过；`scripts/check.mjs` 增加标记、文件清单与 README 校验词。
+- 真机验证（账号当天已领）：滑块票据返回 HTTP 409 / `1000204 already_claimed`，不是 `1000201`；真实未领取日成功响应未验证。
+- 补丁集更新：`raccoon-0.1.34-to-local.patch`、`reapply.ps1`、`README.md`、`manifest-snippet.json`、`SHA256SUMS.txt`。
+
+## 0.1.34-local.20261217-r4 — 2026-12-17 模型 id 对外 slug 对齐
+
+- 两个目录模型改用与显示名一一对应的公开 id：`sn-deepseek-v4-1-flash-1214` → `deepseek-v4.1-flash-1214`（显示名 `DeepSeek V4.1 Flash 1214`），`sn-kimi-k3-1-pro` → `kimi-k3.1-pro`（显示名 `Kimi K3.1 Pro`）；上游 `sn-` id 保留在 `apiId` / `runtimeModel.api.id`，其他 11 个模型不变。
+- `parseCatalog` 输出公开 `id`、`apiId` 与选定显示名；`configModels` / `runtimeModel` / `provider.models` 对外用公开 id；loader 请求体把公开 slug 与旧 `sn-` 别名都改回上游 `sn-` id（未知透传）；`thinkingOf` 与回显 / SSE 等价规则同时认公开 id、旧别名与显示名；元数据、能力、上下文、费用与思考档位不变。
+- 新增 `tests/model-ids.test.mjs`（13 项）；`node --test` 94 → 107 项全过；`scripts/check.mjs` 增加模型 id 映射标记与 README 校验词。
+- 补丁集更新：`raccoon-0.1.34-to-local.patch`、`reapply.ps1`、`README.md`、`manifest-snippet.json`、`SHA256SUMS.txt`。
+
 ## 0.1.34-local.20261217-r3 — 2026-12-17
 
 基线：`@magpie-community/opencode-raccoon-auth` 0.1.34（上游 `magpie-community/plugins` 的 `packages/raccoon`，提交 `7c9ef5cb`），保留 2026-12-09 / 12-11 / 12-15 的 claim-page 本地补丁语义；不改 provider / 模型对外 id，不新增外部依赖。
@@ -12,6 +35,7 @@
 - 领取页与安全默认：新增 `RACCOON_CLAIM_PAGE_AUTO_OPEN` 开关（默认开启；设 `0`/`false`/`off`/`no` 关闭自动打开浏览器，领取页与签到消息里的本机地址仍可用）；`captchaCheckIn` 保持如实回报 `captcha` 结局、不代解验证码；领取页错误输出经脱敏；保存的 `raccoon-claim-page.json` 只含 port 与 18 位 hex 本地 key。
 - 文档与补丁集：README 按 bohr 风格重写；新增 `CHANGELOG.md`、`NOTICE.md`、`assets/icon.png`、`.github/workflows/test.yml`、`.gitattributes`、`.gitignore`；`package.json.files` 纳入 `src/`、`scripts/`、`tests/`、`assets/` 与两份新文档；补丁集更新为 `raccoon-0.1.34-to-local.patch`（旧 `claim-page.patch` 保留存档）。
 - 验收：`node --test` 94 项通过；`node scripts/check.mjs` 输出 `CHECK_OK`（tests=94 pass=94 fail=0）；全部 `.mjs` `node --check` 通过。未验证：未重载运行中的 magpie、未向真实上游发请求，真实 429/403/风控、HTTP 日期 `Retry-After`、SSE 超时与浏览器自动打开只由离线 mock 覆盖。
+- 后续轮次：r4 公开模型 id（94 → 107 项）、r5 静默自动领取（107 → 113 项）、r6 回显归一为公开 id（113 → 118 项）；当前仓库测试 118 项。
 
 ## 2026-12-09 至 2026-12-15 — claim-page 本地补丁（保留语义）
 

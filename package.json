@@ -9,6 +9,7 @@
   },
   "files": [
     "index.mjs",
+    "auto-claim.mjs",
     "opencode.mjs",
     "opencode2.mjs",
     "README.md",

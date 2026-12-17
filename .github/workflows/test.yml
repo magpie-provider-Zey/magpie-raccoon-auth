@@ -15,6 +15,7 @@ jobs:
       - name: Syntax check
         run: |
           node --check index.mjs
+          node --check auto-claim.mjs
           node --check opencode.mjs
           node --check opencode2.mjs
           for file in src/*.mjs scripts/*.mjs tests/*.mjs; do node --check "$file"; done

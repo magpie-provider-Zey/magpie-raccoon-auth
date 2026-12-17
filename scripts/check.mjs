@@ -37,13 +37,13 @@ check("package.json 有 scripts.test 与 scripts.check", () => {
 
 check("package.json.files 覆盖入口、src/、tests/、scripts/ 与文档", () => {
   const files = Array.isArray(pkg.files) ? pkg.files : []
-  const required = ["index.mjs", "opencode.mjs", "opencode2.mjs", "README.md", "CHANGELOG.md", "NOTICE.md", "src/", "scripts/", "tests/"]
+  const required = ["index.mjs", "auto-claim.mjs", "opencode.mjs", "opencode2.mjs", "README.md", "CHANGELOG.md", "NOTICE.md", "src/", "scripts/", "tests/"]
   const missing = required.filter((entry) => !files.includes(entry))
   return missing.length ? `缺少 ${missing.join(", ")}` : ""
 })
 
 check("必需文件和测试文件存在", () => {
-  const required = ["index.mjs", "opencode.mjs", "opencode2.mjs", "README.md", "CHANGELOG.md", "NOTICE.md", "src/redact.mjs", "scripts/check.mjs"]
+  const required = ["index.mjs", "auto-claim.mjs", "opencode.mjs", "opencode2.mjs", "README.md", "CHANGELOG.md", "NOTICE.md", "src/redact.mjs", "scripts/check.mjs"]
   const missing = required.filter((rel) => !exists(rel))
   if (missing.length) return `缺少 ${missing.join(", ")}`
   const testFiles = readdirSync(path.join(ROOT, "tests")).filter((name) => name.endsWith(".test.mjs"))
@@ -90,13 +90,23 @@ check("旧 claim-page 标记与新行为标记都在 index.mjs", () => {
     "fetchLiveModels",
     "isStaleCatalog",
     "redactText",
+    "MODEL_PUBLIC_IDS",
+    "MODEL_PUBLIC_NAMES",
+    "function publicModelId",
+    "function upstreamModelId",
+    "function requestModelRemap",
+    "function publicModelInfo",
+    "function echoModelId",
+    "autoDailyClaim",
+    "function autoClaimToday",
+    "RACCOON_AUTO_CLAIM",
   ]
   const missing = markers.filter((marker) => !text.includes(marker))
   return missing.length ? `缺少标记 ${missing.join(", ")}` : ""
 })
 
 check("非测试文件里没有真实凭据、完整手机号或明文日志", () => {
-  const scanned = ["index.mjs", "opencode.mjs", "opencode2.mjs", "package.json", "README.md", "CHANGELOG.md", "NOTICE.md", "src/redact.mjs", "scripts/check.mjs"]
+  const scanned = ["index.mjs", "auto-claim.mjs", "opencode.mjs", "opencode2.mjs", "package.json", "README.md", "CHANGELOG.md", "NOTICE.md", "src/redact.mjs", "scripts/check.mjs"]
   const offences = []
   for (const rel of scanned) {
     if (!exists(rel)) continue
@@ -115,7 +125,7 @@ check("非测试文件里没有真实凭据、完整手机号或明文日志", (
 
 check("README 写明了测试命令、超时/开关环境变量与已知限制", () => {
   const text = read("README.md")
-  const need = ["node --test", "node scripts/check.mjs", "RACCOON_STREAM_FIRST_MS", "RACCOON_STREAM_IDLE_MS", "RACCOON_CLAIM_PAGE_AUTO_OPEN", "已知限制"]
+  const need = ["node --test", "node scripts/check.mjs", "RACCOON_STREAM_FIRST_MS", "RACCOON_STREAM_IDLE_MS", "RACCOON_CLAIM_PAGE_AUTO_OPEN", "RACCOON_AUTO_CLAIM", "RACCOON_CAPTCHA_BROWSER", "RACCOON_AUTO_CLAIM_TIMEOUT_MS", "deepseek-v4.1-flash-1214", "kimi-k3.1-pro", "已知限制"]
   const missing = need.filter((word) => !text.includes(word))
   return missing.length ? `README 缺少 ${missing.join(", ")}` : ""
 })
