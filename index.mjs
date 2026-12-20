@@ -3311,11 +3311,14 @@ async function queryUsage(token, account = "") {
     // The bills can't settle the total (unread, or a balance far over every
     // grant they list), yet the pool, aside, can't be all routing reads:
     // Credits is then the balance itself, a wallet's reading with no share.
+    // A wallet has no limit (Of), so the host would treat any runsOut as the
+    // whole balance lapsing at runsOutAt (same trap as qoder/qwenwork); only
+    // carry it when the whole balance really goes at that moment.
     windows.push({
       name: "Credits",
       balance: avail,
       unit: "credits",
-      ...(runsOutAt ? { runsOutAt, runsOut } : {}),
+      ...walletRunsOutFields(avail, runsOutAt, runsOut),
     })
   }
 
@@ -3353,6 +3356,16 @@ function heldByGrants(grants, balance) {
       left -= held
       return { expMs: g.expMs, held }
     })
+}
+
+// walletRunsOutFields: a balance-only window has no limit (Of), and the host
+// takes any runsOut on it as the whole balance lapsing at runsOutAt. Keep the
+// fields only when the lapsing amount is the whole balance.
+function walletRunsOutFields(avail, runsOutAt, runsOut) {
+  const n = Number(avail)
+  const r = Number(runsOut)
+  if (!runsOutAt || !Number.isFinite(n) || !Number.isFinite(r) || r <= 0) return {}
+  return r + 1e-9 >= n ? { runsOutAt, runsOut } : {}
 }
 
 // nextToRunOut is when the soonest grant that still holds credits expires,
@@ -4735,6 +4748,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
 }
 
 export const _internal = {
+  walletRunsOutFields,
   settleMs: SETTLE_MS,
   unsaved,
   topBalance,

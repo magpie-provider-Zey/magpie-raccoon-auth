@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.1.34-local.20261221-r9 — 2026-12-21 钱包窗口部分到期
+
+- **fallback 钱包窗口只在整笔余额同时到期时写 `runsOutAt`/`runsOut`**：无 limit 的钱包窗口带部分到期会被宿主当成整笔余额到期、抬高路由 pace；新增 `walletRunsOutFields()` 并用于 balance-only Credits 分支，同步新增 `tests/quota-wallet-runsout.test.mjs`（`node --test` 150/150、`scripts/check.mjs` CHECK_OK）。
+
 ## 0.1.34-local.20261218-r8 — 2026-12-18 第二轮复核修复
 
 - 权限与套餐：`permissionDenied` 数组遇显式拒绝词（`denied` / `forbidden` / `none` 等）无论账号是否已知都过滤，不再交给 `planAllows` 后按“未知词”放行；`permission` 的 `free` / `all` / `public` 等放行词不再误判为拒绝。`planAllows` 对已知账号只拒绝明确拒绝词与无法满足的付费档词，词表外方案值（如 Free 账号的 `plan: "standard"`）保留；`permission: ["pro"]` 对未知 / 免费账号保守过滤。
