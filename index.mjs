@@ -646,12 +646,15 @@ async function callRefreshApi(refreshToken) {
 
 async function renewToken(a, save) {
   const key = a.refresh
-  const done = renewed.get(key)
-  if (done && Date.now() - done.at < KEEP_RENEWED_MS) {
-    const merged = { ...a, ...done.next }
-    await save?.(merged)
+  // a browser sign-in's refresh token is its access token, and Raccoon hands
+  // the same one back (plugins#2827): nothing to save
+  const keep = async (next) => {
+    const merged = { ...a, ...next }
+    if (next.access !== a.access || next.refresh !== a.refresh) await save?.(merged)
     return merged
   }
+  const done = renewed.get(key)
+  if (done && Date.now() - done.at < KEEP_RENEWED_MS) return keep(done.next)
   let r = renewing.get(key)
   if (!r) {
     r = (async () => {
@@ -661,10 +664,7 @@ async function renewToken(a, save) {
     })().finally(() => renewing.delete(key))
     renewing.set(key, r)
   }
-  const next = await r
-  const merged = { ...a, ...next }
-  await save?.(merged)
-  return merged
+  return keep(await r)
 }
 
 // SETTLE_MS are the waits, one after another, for a save another process
@@ -883,6 +883,12 @@ async function currentAuth(client, auth, force = false, opts = {}) {
   let next
   try {
     next = await renewToken(a, save)
+    // handed back what has ended: Raccoon has no newer one to give (#2827)
+    if (isStale(next, 0)) {
+      const err = new Error("商汤小浣熊登录已到期，小浣熊没有签发新 Token，无法自动续期，请重新登录")
+      err.signIn = "expired"
+      throw err
+    }
   } catch (e) {
     // spent by someone else (another process of magpie's), who saved the
     // new one, or is saving it: that one is used. Expired only when the
@@ -893,7 +899,9 @@ async function currentAuth(client, auth, force = false, opts = {}) {
     const theirs = await currentAuth(client, now, false, { ...opts, again: again + 1 })
     return { a: theirs.a, didRenew: true }
   }
-  return { a: next, didRenew: true }
+  // the same token back is no renewal: it is used to its end, and magpie
+  // isn't told the sign-in was renewed (plugins#2827)
+  return { a: next, didRenew: alreadyRenewed || next.access !== a.access }
 }
 
 // ---- Models catalog ---------------------------------------------------------
@@ -3841,7 +3849,10 @@ async function performCheckIn(a, save) {
     // the onboarding grant answered for itself; the day's grant is unknown
     if (onboardingPts > 0) {
       return {
-        outcome: "claimed",
+        // the day's credits still wait for their captcha, so the check-in
+        // reads captcha (with the credit it did claim): a claimed row keeps
+        // the message in its tooltip alone (plugins #2226)
+        outcome: claim === "claimable" ? "captcha" : "claimed",
         credit: onboardingPts,
         message: `桌面端首次登录奖励 +${onboardingPts}` + (claim === "claimable" ? `；${DAILY_CLAIM_HINT}` : ""),
       }
@@ -3879,7 +3890,10 @@ async function performCheckIn(a, save) {
   const totalCredit = newlyGranted
   if (totalCredit > 0) {
     return {
-      outcome: "claimed",
+      // the day's credits still wait for their captcha, so the check-in reads
+      // captcha (with the credit it did claim): a claimed row keeps the
+      // message in its tooltip alone (plugins #2226)
+      outcome: claim === "claimable" ? "captcha" : "claimed",
       credit: totalCredit,
       // the onboarding grant came, and the day's credits still wait
       message: `${names.join(" + ") || "今日积分"} +${totalCredit}` + (claim === "claimable" ? `；${DAILY_CLAIM_HINT}` : ""),
@@ -4642,7 +4656,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
           return { error: "not signed in", signIn: "kept" }
         }
         try {
-          let { a, didRenew } = await currentAuth(client, auth, false, { getAuth })
+          let { a } = await currentAuth(client, auth, false, { getAuth })
           let result
           try {
             result = await queryUsage(a.access, usageAccount(a))
@@ -4650,7 +4664,6 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
             if (e?.status === 401 && a.refresh && a.source !== "desktop") {
               const retryAuth = await currentAuth(client, a, true, { getAuth })
               a = retryAuth.a
-              didRenew = true
               result = await queryUsage(a.access, usageAccount(a))
             } else {
               throw e
@@ -4665,7 +4678,13 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
             // own claim page (plugins #2290); a magpie that shows card
             // buttons says so, an older one and OpenCode ignore the field
             ...(magpie?.cardActions && claimWaitsToday(usageAccount(a)) ? { actions: [CLAIM_ACTION] } : {}),
-            signIn: didRenew ? "renewed" : "kept",
+            // the balance was just read with the token requests use (a 401 or
+            // 200001/200003 throws), so this sign-in works now: "renewed"
+            // takes off a lapse magpie marked before (a request's 401, a
+            // refresh that failed). "kept" unless it had just refreshed left
+            // the account signed out in magpie while its credits read fine.
+            // A failed read below still says "kept", or "expired".
+            signIn: "renewed",
           }
         } catch (e) {
           return {
@@ -4684,21 +4703,31 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
       async checkin(getAuth) {
         const auth = await getAuth()
         if (auth?.type !== "oauth" || !(auth.access || auth.source === "desktop")) {
-          return { outcome: "failed", message: "not signed in" }
+          return { outcome: "failed", message: "not signed in", signIn: "kept" }
         }
         try {
           let { a } = await currentAuth(client, auth, false, { getAuth })
+          let r
           try {
-            return await performCheckIn(a, saveAuth)
+            r = await performCheckIn(a, saveAuth)
           } catch (e) {
             if (e?.status === 401 && a.refresh && a.source !== "desktop") {
               ;({ a } = await currentAuth(client, a, true, { getAuth }))
-              return await performCheckIn(a, saveAuth)
+              r = await performCheckIn(a, saveAuth)
+            } else {
+              throw e
             }
-            throw e
           }
+          // the check-in read went through with the token requests use, so
+          // the sign-in works now: "renewed" takes off a lapse magpie marked
+          // before (a request's 401, a refresh that failed), as usage says
+          return { ...r, signIn: "renewed" }
         } catch (e) {
-          return { outcome: "failed", message: redactText(e?.message ?? String(e)) }
+          return {
+            outcome: "failed",
+            message: redactText(e?.message ?? String(e)),
+            signIn: e?.signIn === "expired" ? "expired" : "kept",
+          }
         }
       },
       methods: [

@@ -107,6 +107,8 @@
 4. 手机号 + 密码：只用密码接口登录一次，只保留 access token，不保存密码。密码登录不返回 refresh token，token 过期后需要重新登录。
 
 - 自动续期：浏览器登录账号在过期前 5 分钟（`refreshLead`）由 magpie 调用 `auth.refresh`；同一进程内并发续期合并为一次请求（single-flight）；桌面席位不续期。续期失败时未保存的 refresh token 不会写回，账号不会因短暂 5xx 被误删。
+- 同 Token 不算续期：浏览器登录的 refresh token 就是 access token，`/refresh` 会原样返回同一个 token（到期时间不变）。这种响应不写回存储、不算续期，`auth.refresh` 返回空，token 用到到期为止；到期后续期、用量卡片与请求都报登录到期，提示重新登录。
+- 登录状态回报：用量读取成功返回 `signIn: "renewed"`（宿主据此清掉之前标的「已退出」），失败返回 `kept` 或 `expired`；签到成功同样带 `renewed`，失败带 `kept` 或 `expired`；所有 `X-Magpie-Sign-In` 响应头按是否真的续期到新 token 给 `renewed` / `kept` / `expired`。
 - 账号显示名：读取 `/api/web/auth/v1/user_info` 里的手机号并打码为 `138****8000`（每个 token 一次、6 小时 TTL 缓存，失败不影响登录），`accountId` 保持稳定不变。
 
 ## 额度
@@ -119,7 +121,7 @@
 ## 签到与领取页
 
 - 签到调用官方客户端打开时也会调用的 `setting_info`，结果以收入账单为准：出现新的发放记为已领取；存在当日（北京时间）的 `daily_grant` 记为已签到；当日没有则显示「今日每日积分未入账」而不是已签到，30 分钟后再查；账单读不到时记为失败，稍后重试，不会显示已签到。支持首次桌面端 `+3000` 积分登录奖励与仍自动发放账号的 `+300` 积分/天。
-- 每日积分需手动领取（#2211）：小浣熊不自动发放每日积分，要在北京时间当天 24:00 前在小浣熊里手动领取并完成阿里云人机验证。插件**默认在签到里静默自动领取**：在官方域名（`www.xiaohuanxiong.com`）用隐藏无窗口 Edge/Chrome 打开页面，先拒绝无痕验证的第一次回调逼出滑块，用拟人轨迹拖过后取得滑块票据，再由 Node 用本账号 token 提交；不弹窗口，账号 token 也不进入浏览器。成功时签到返回 `claimed`（`每日积分 +N`）或 `done`（`今日每日积分已领取`）。自动领取失败，或设置 `RACCOON_AUTO_CLAIM=0/false/off/no` 时，回落到可见领取页并如实回报 `captcha`。相关环境变量：
+- 每日积分需手动领取（#2211）：小浣熊不自动发放每日积分，要在北京时间当天 24:00 前在小浣熊里手动领取并完成阿里云人机验证。插件**默认在签到里静默自动领取**：在官方域名（`www.xiaohuanxiong.com`）用隐藏无窗口 Edge/Chrome 打开页面，先拒绝无痕验证的第一次回调逼出滑块，用拟人轨迹拖过后取得滑块票据，再由 Node 用本账号 token 提交；不弹窗口，账号 token 也不进入浏览器。成功时签到返回 `claimed`（`每日积分 +N`）或 `done`（`今日每日积分已领取`）。自动领取失败，或设置 `RACCOON_AUTO_CLAIM=0/false/off/no` 时，回落到可见领取页并如实回报 `captcha`。当天积分仍待领取（`daily_point_claim` 为 `claimable`）时，即使已到账一笔桌面端首次登录奖励（或当日发放），签到也回报 `captcha` 并带上已到账的 `credit` 与领取提示，不会只报 `claimed` 让提示藏在悬浮里。相关环境变量：
 
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
@@ -171,6 +173,8 @@ tests/loader-reliability.test.mjs    loader 端到端失败路径
 tests/model-ids.test.mjs             公开模型 id、目录解析与回显归一
 tests/model-limits-availability.test.mjs  上下文 1M/tag、权限过滤、账号隔离与回显
 tests/auto-claim.test.mjs            静默自动领取默认值、轨迹与回落
+tests/renewed-state.test.mjs         同 token 不算续期、登录状态回报与待领取签到
+tests/opencode2.test.mjs             OpenCode 2.x 请求包装（method / body / signal）
 assets/icon.png       插件图标
 .github/workflows/test.yml   CI：语法检查与测试
 ```

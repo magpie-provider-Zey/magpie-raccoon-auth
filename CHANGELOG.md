@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 0.1.34-local.20261224-r10 — 2026-12-24 同 Token 不算续期、签到待领取回报与 OpenCode 2.x 请求保真
+
+- **同 Token 不算续期**：浏览器登录的 refresh token 就是 access token，`/refresh` 会原样返回同一个 token。`renewToken` 只在 access 或 refresh 真的变了才写回存储；`auth.refresh` 拿到同一 token 返回空；`currentAuth` 对原样返回的已过期 token 抛 `signIn: "expired"`（「无法自动续期，请重新登录」），未过期时 `didRenew` 为 false、`X-Magpie-Sign-In` 走 `kept`。
+- **用量与签到统一回报登录状态**：`usage` 成功读取一律 `signIn: "renewed"`（宿主据此清掉之前标的已退出），失败 `kept` / `expired`；`checkin` 成功（含 401 续期后重试成功）带 `signIn: "renewed"`，失败带 `kept`，登录到期带 `expired`。
+- **签到待领取回报**：`performCheckIn` 在 `daily_point_claim` 为 `claimable` 时，即使已到账桌面端首次登录奖励或当日发放，也回报 `outcome: "captcha"` 并带上已到账的 `credit` 与领取提示（`claimed` 行只把消息放在悬浮里，当日待领取的提示到不了卡片行）。
+- **OpenCode 2.x 请求保真**：`opencode2.mjs` 的 `wrapFetch` 在 `init.body` 覆盖 Request 体时保留 Request 的 `method` 与 `signal`，并透传 `...init`；`init.method` / `init.signal` 仍优先于 Request 的。
+- 测试：新增 `tests/renewed-state.test.mjs`（5 项）与 `tests/opencode2.test.mjs`（2 项）；`node --test` 150 → 157 项全过，`node scripts/check.mjs` 输出 `CHECK_OK`。
+
 ## 0.1.34-local.20261221-r9 — 2026-12-21 钱包窗口部分到期
 
 - **fallback 钱包窗口只在整笔余额同时到期时写 `runsOutAt`/`runsOut`**：无 limit 的钱包窗口带部分到期会被宿主当成整笔余额到期、抬高路由 pace；新增 `walletRunsOutFields()` 并用于 balance-only Credits 分支，同步新增 `tests/quota-wallet-runsout.test.mjs`（`node --test` 150/150、`scripts/check.mjs` CHECK_OK）。
