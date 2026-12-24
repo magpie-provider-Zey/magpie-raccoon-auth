@@ -48,6 +48,8 @@
 | 其它 429 | 解析 `Retry-After`（秒数、`retry-after-ms` 或 HTTP 日期）并回写数字秒数；记本地账号冷却（默认 60 秒、封顶 30 分钟），冷却期内直接回 429 `account_cooldown`，不向上游发请求 |
 | 5xx / 超时 / 取消 / 网络 | 5xx 保留状态并附中文提示；流式超时 504 `upstream_timeout`；调用方取消 499 `request_aborted`；其它网络错误 502 并附中文提示 |
 
+- 报错带模型 id：所有非 2xx 响应都带 `x-magpie-error-model` 头（实际发往上游的模型 id），JSON 错误体顶层与 `error` 对象补 `model`（已有不动），400/404 原样透传时也带上，一眼看出是哪个 id 出错；本地拦截（`raccoon_model_unavailable`、登录续期失败）带请求的公开模型 id。
+
 - 脱敏：`src/redact.mjs` 会掩盖 Bearer / Basic / JWT / `sk-*` 等 key、`access_token`、`refresh_token`、`id_token`、`secret`、`password`、`authorization`、`cookie` 字段、URL 编码字段与完整手机号；错误响应、错误日志、`maskSaid` / `replySaid` / `vendorSaid` 与领取页报错都经过脱敏。
 
 ## 模型目录
@@ -55,28 +57,27 @@
 - 目录接口 `GET /api/web/llm/v2/model_catalog` 按账号同步（全部以公开 slug 对外），展示上下文、最大输出、视觉/思考能力、积分倍率与限免（`Free`）标识。
 - 只列账号有权限且可用的模型：未登录/非 oauth 时不请求匿名目录；目录条目带 `visible` / `hidden` / `available` / `permission` / `status` / `plan` / `pro_only` 等权限、可见性或套餐字段时按字段过滤（需要账号套餐时读取 `entitlement_info` 的 `pro_enable` / `active_plan.type` / `plan_type`），拿不到套餐的账号保守隐藏套餐受限条目；过滤结果为空时回退完整目录，不会返回空模型表。目录里没有的模型不追加默认模型。
 - 上下文与 tag：真实上下文 `>= 1,000,000` 的模型把 `limit.context` 统一写成 `1,000,000`（前端显示 `1M`，不会出现 `1.0M`）；`< 1,000,000` 保留真实 `limit.context` 并写入模型 tag `Math.round(context/1000)+"K"`（如 `180K`、`262K`）；带有其它 tag 时先剥离旧上下文 tag 再合并为 `上下文 · 原tag`，总长不超过 16 字，截断按完整 code point，不产生孤立代理对。上游缺 `context_window` / `max_tokens` 时不写 `limit`，不猜默认值。
-- 缓存 10 分钟，按账号哈希身份（JWT uid，无 uid 时哈希 token；缓存与日志不存明文凭据）隔离缓存与并发 single-flight，不按 origin 在账号间共享；TTL 过期且上游失败时返回该账号最后成功获取的目录并标记 `stale`（失败不写缓存，后续请求重试上游）；没有 last-good 时回退到内置静态兜底目录（实际以账号目录为准），旧 id（`raccoon-8c4485` / `sn-kimi-k3` / `sn-deepseek-v4-1-flash` / `sn-glm-5-3` / `sn-sensenova-6-8-flash`）不在兜底目录中。
+- 缓存 10 分钟，按账号哈希身份（JWT uid，无 uid 时哈希 token；缓存与日志不存明文凭据）隔离缓存与并发 single-flight，不按 origin 在账号间共享；TTL 过期且上游失败时返回该账号最后成功获取的目录并标记 `stale`（失败不写缓存，后续请求重试上游）；没有 last-good 时回退到内置静态兜底目录（实际以账号目录为准），旧 id（`raccoon-8c4485` / `raccoon-chat-ml-5-5` / `sn-kimi-k3` / `sn-deepseek-v4-1-flash` / `sn-glm-5-3` / `sn-sensenova-6-8-flash`）不在兜底目录中。
 - 暴露示例（magpie 路由里的全名）：`raccoon/raccoon-work`、`raccoon/qwen4-max`、`raccoon/kimi-k3.1-pro`、`raccoon/deepseek-v4.1-flash-1214`。所有目录模型对外用与显示名一一对应的公开 id，上游真实 `sn-` / `raccoon-` id 保留在 `apiId` / `runtimeModel.api.id`；旧 id（如 `sn-kimi-k3-1-pro`、`sn-deepseek-v4-1-flash-1214`、`raccoon-chat-ml-5-5`）仍作为请求与回显别名兼容，不出现在模型表里，也不在响应里泄漏。
 
 常见模型（以账号目录为准）：
 
 | 公开 id | 上游目录 id（仍发给厂商） | 显示名 | 上下文 / tag | 思考档位 |
 |---|---|---|---|---|
-| `raccoon-work` | `raccoon-090dd3` | Raccoon-Work | 1,000,000 → `1M` | minimal–max |
-| `raccoon-work-260817-a` | `raccoon-19b265` | Raccoon-Work-260817-A | 1,000,000 → `1M` | minimal–max |
-| `raccoon-work-260817-b` | `raccoon-405a1c` | Raccoon-Work-260817-B | 1,000,000 → `1M` | minimal–max |
-| `raccoon-chat` | `raccoon-chat-ml-5-5` | Raccoon Chat (默认) | 180,000，tag `180K` | 由目录决定 |
+| `raccoon-work` | `raccoon-090dd3` | Raccoon-Work | 512,000，tag `512K` | minimal–max |
+| `raccoon-work-260817-a` | `raccoon-19b265` | Raccoon-Work-260817-A | 512,000，tag `512K` | minimal–max |
+| `raccoon-work-260817-b` | `raccoon-405a1c` | Raccoon-Work-260817-B | 512,000，tag `512K` | minimal–max |
 | `sensenova-6.8-flash-lite` | `sn-sensenova-6-8-flash-lite` | SenseNova-6.8-Flash-Lite | 262,144 / 65,536，tag `262K` | off + minimal–max |
-| `sensenova-6.9-flash` | `sn-sensenova-6-9-flash` | SenseNova-6.9-Flash | 按目录（≥1M 归 `1M`） | 按目录 |
-| `qwen4-max` | `sn-qwen4-max` | Qwen4-Max | 1,000,000 → `1M` | off + minimal–max |
-| `minimax-m4` | `sn-minimax-m4` | MiniMax-M4 | 1,000,000 → `1M` | 按目录 |
-| `glm-5.4` | `sn-glm-5-4` | GLM-5.4 | 按目录 | 按目录 |
-| `glm-5.3-flash` | `sn-glm-5-3-flash` | GLM-5.3-Flash | 1,000,000 → `1M` | minimal–max |
-| `deepseek-v4.1-flash-1017` | `sn-deepseek-v4-1-flash-1017` | DeepSeek-V4.1-Flash-1017 | 1,000,000 → `1M` | off + minimal–max |
-| `kimi-k3.1-pro` | `sn-kimi-k3-1-pro` | Kimi K3.1 Pro | 1,000,000 → `1M` | minimal–max |
-| `deepseek-v4.1-flash-1214` | `sn-deepseek-v4-1-flash-1214` | DeepSeek V4.1 Flash 1214 | 1,000,000 → `1M` | 按目录 |
+| `sensenova-6.9-flash` | `sn-sensenova-6-9-flash` | SenseNova-6.9-Flash | 512,000，tag `512K` | 按目录 |
+| `qwen4-max` | `sn-qwen4-max` | Qwen4-Max | 512,000，tag `512K` | off + minimal–max |
+| `minimax-m4` | `sn-minimax-m4` | MiniMax-M4 | 512,000，tag `512K` | 按目录 |
+| `glm-5.4` | `sn-glm-5-4` | GLM-5.4 | 512,000 / 100,000，tag `512K` | 按目录 |
+| `glm-5.3-flash` | `sn-glm-5-3-flash` | GLM-5.3-Flash | 512,000，tag `512K` | minimal–max |
+| `deepseek-v4.1-flash-1017` | `sn-deepseek-v4-1-flash-1017` | DeepSeek-V4.1-Flash-1017 | 512,000，tag `512K` | off + minimal–max |
+| `kimi-k3.1-pro` | `sn-kimi-k3-1-pro` | Kimi K3.1 Pro | 512,000，tag `512K` | minimal–max |
+| `deepseek-v4.1-flash-1214` | `sn-deepseek-v4-1-flash-1214` | DeepSeek V4.1 Flash 1214 | 512,000，tag `512K` | 按目录 |
 
-> 完整模型列表以账号目录为准；`sn-glm-5-3`（旧 id 仍映射到公开 `glm-5.3`）与 `sn-sensenova-6-8-flash`（公开 `sensenova-6.8-flash`）若目录返回也按同样规则显示上下文与 tag。`glm-5.4` 的上下文与输出以目录为准，仓库不预填猜测值。`glm-5.3-flash` 带视觉（`image: true`）；`sensenova-6.8-flash-lite` 兜底为 262,144 / 65,536、tag `262K`。
+> 完整模型列表以账号目录为准；`sn-glm-5-3`（旧 id 仍映射到公开 `glm-5.3`）与 `sn-sensenova-6-8-flash`（公开 `sensenova-6.8-flash`）若目录返回也按同样规则显示上下文与 tag。`raccoon-chat-ml-5-5` 已不在目录，列在已下线列表里，旧配置会被迁移掉。`glm-5.4` 兜底为 512,000 / 100,000、带视觉（`image: true`）；`glm-5.3-flash` 带视觉；`sensenova-6.8-flash-lite` 兜底为 262,144 / 65,536、tag `262K`。
 
 ### 思考强度
 
@@ -95,7 +96,7 @@
 
 ### reasoning 别名兼容
 
-仅在 chat-completions 路径（流式或非流式）上，对 `sn-sensenova-6-8-flash-lite`、`sn-sensenova-6-8-flash`、`sn-sensenova-6-8-flash-p` 三个精确 id，当 `assistant` 消息同时带 `reasoning` 和 `reasoning_content` 时只删 `reasoning`、保留 `reasoning_content`（magpie#7668）。单独的 `reasoning` 是真实思考文本，保留不动；user/tool 消息、其它模型和其它路径原样通过。
+仅在 chat-completions 路径（流式或非流式）上，对 `sn-sensenova-6-8-flash-lite`、`sn-sensenova-6-8-flash`、`sn-sensenova-6-8-flash-p` 三个精确 id（按重映射后的上游 id 判定，所以公开 slug `sensenova-6.8-flash-lite` 同样命中），当 `assistant` 消息同时带 `reasoning` 和 `reasoning_content` 时只删 `reasoning`、保留 `reasoning_content`（magpie#7668）。单独的 `reasoning` 是真实思考文本，保留不动；user/tool 消息、其它模型和其它路径原样通过。
 
 ## 登录与续期
 

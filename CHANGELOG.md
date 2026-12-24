@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## 0.1.34-local.20261224-r11 — 2026-12-24 模型 id 映射排查：兜底目录对齐实机目录、报错带模型 id
+
+- **排查结论（无 OfficeAce 式映射错误）**：`MODEL_PUBLIC_IDS` 里 12 个现役目录模型的公开 id 与发上游的 `sn-` / `raccoon-` id 一一对应，没有把带版本/日期后缀的公开 id 映射回旧裸 id；5 个 `DELISTED_MODEL_IDS` 旧 id 均不在 2026-12-24 实机目录里；目录可见性由目录 `visible` 字段实时决定，没有静态不可用列表；能力位（`images` / `reasoning` / 思考档）读目录 `tags` 与 `params.raccoon_thinking`。
+- **兜底目录与实机目录对齐**：2026-12-24 实机 `model_catalog` 显示全部现役模型 `context_window=512000`、`sn-glm-5-4` 带 `vision` 且 `max_tokens=100000`、`sn-minimax-m4` 有效倍率 0.75、`raccoon-chat-ml-5-5` 已不在目录。`FALLBACK_MODELS` 从过时的 1,000,000 改为 512,000（`raccoon-chat-ml-5-5` 移除，`sn-glm-5-4` 补 512,000 / 100,000 / `images: true` / `rate: 1`，`sn-minimax-m4` rate 0.8→0.75）；`raccoon-chat-ml-5-5` 加入 `DELISTED_MODEL_IDS`，旧配置里的 `raccoon-chat` 键被迁移掉。
+- **报错带模型 id**：非 2xx 上游响应（含 400/404 原样透传）带 `x-magpie-error-model` 头（实际发往上游的模型 id），JSON 错误体顶层与 `error` 对象补 `model`（已有不动，由 `withErrorModel` 与 `classifyUpstreamError` / `decorateUpstreamError` 统一带出）；本地拦截（`raccoon_model_unavailable`、登录续期失败）带请求的公开模型 id。
+- **reasoning 别名范围按重映射后的上游 id 判定**：公开 slug `sensenova-6.8-flash-lite` 现在也命中 `sn-sensenova-6-8-flash-lite` 的双写去重（此前只看重映射前的请求 id）。
+- 测试：`tests/model-limits-availability.test.mjs`、`tests/models-thinking.test.mjs` 对齐 512K 兜底；`tests/loader-reliability.test.mjs` 新增 400/404 带模型 id、非 JSON 400 透传带头、429 带模型 id、公开 slug 命中 reasoning 别名 4 项；`tests/errors-redact.test.mjs` 新增 `classifyUpstreamError` / `classifyThrownError` / `decorateUpstreamError` / `withErrorModel` 带模型 id 1 项；`node --test` 157 → 162 项全过，`node scripts/check.mjs` 输出 `CHECK_OK`。
+- 验证：2026-12-24 实机 `model_catalog` 读取 12 条（9 条可见）核对；经 3426 实发 `raccoon/deepseek-v4.1-flash-1214` 非流式 / 流式 200 且回显公开 id（改前）；改后重载再发见交付报告。
+
 ## 0.1.34-local.20261224-r10 — 2026-12-24 同 Token 不算续期、签到待领取回报与 OpenCode 2.x 请求保真
 
 - **同 Token 不算续期**：浏览器登录的 refresh token 就是 access token，`/refresh` 会原样返回同一个 token。`renewToken` 只在 access 或 refresh 真的变了才写回存储；`auth.refresh` 拿到同一 token 返回空；`currentAuth` 对原样返回的已过期 token 抛 `signIn: "expired"`（「无法自动续期，请重新登录」），未过期时 `didRenew` 为 false、`X-Magpie-Sign-In` 走 `kept`。

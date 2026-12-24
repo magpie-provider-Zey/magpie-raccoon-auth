@@ -344,3 +344,38 @@ test("thrownErrorResponse: builds status, headers and redacted Chinese body", as
   assert.equal(body.error.code, "upstream_timeout")
   assert.equal(body.error.message.includes("secret123456"), false)
 })
+
+test("classifyUpstreamError/decorateUpstreamError/withErrorModel: the upstream model id rides on errors", async () => {
+  const c403 = I.classifyUpstreamError({ status: 403, text: "无权限访问该模型", model: "sn-x" })
+  assert.equal(c403.model, "sn-x")
+  assert.equal(c403.headers["x-magpie-error-model"], "sn-x")
+  const thrown = I.classifyThrownError(new Error("connect failed"), { model: "sn-x" })
+  assert.equal(thrown.model, "sn-x")
+  assert.equal(thrown.headers["x-magpie-error-model"], "sn-x")
+
+  const res = await I.decorateUpstreamError(new Response("upstream broke", { status: 500 }), {
+    signInState: "kept",
+    model: "sn-x",
+  })
+  assert.equal(res.headers.get("x-magpie-error-model"), "sn-x")
+  const body = await res.json()
+  assert.equal(body.model, "sn-x")
+  assert.equal(body.error.model, "sn-x")
+
+  const passthrough = await I.withErrorModel(
+    new Response(JSON.stringify({ error: { message: "nope" } }), {
+      status: 404,
+      headers: { "content-type": "application/json" },
+    }),
+    "sn-y",
+  )
+  assert.equal(passthrough.headers.get("x-magpie-error-model"), "sn-y")
+  const pbody = await passthrough.json()
+  assert.equal(pbody.model, "sn-y")
+  assert.equal(pbody.error.model, "sn-y")
+  assert.equal(pbody.error.message, "nope")
+
+  const plain = await I.withErrorModel(new Response("plain", { status: 400 }), "sn-z")
+  assert.equal(plain.headers.get("x-magpie-error-model"), "sn-z")
+  assert.equal(await plain.text(), "plain")
+})

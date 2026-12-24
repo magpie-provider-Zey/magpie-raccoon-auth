@@ -249,7 +249,9 @@ test("configModels and runtimeModel: capability shape, thinking variants and rat
   assert.deepEqual(cfg["sensenova-6.8-flash-lite"].modalities.input, ["text", "image"])
   assert.equal(cfg["sensenova-6.8-flash-lite"].tag, "262K")
   assert.deepEqual(cfg["glm-5.3-flash"].modalities.input, ["text", "image"])
-  assert.equal(cfg["raccoon-chat"].tag, "180K")
+  assert.equal("raccoon-chat" in cfg, false)
+  assert.equal(cfg["glm-5.4"].tag, "512K")
+  assert.deepEqual(cfg["glm-5.4"].modalities.input, ["text", "image"])
   const provider = { id: "raccoon" }
   const rm = I.runtimeModel(provider, {
     id: "sn-glm-5-3",

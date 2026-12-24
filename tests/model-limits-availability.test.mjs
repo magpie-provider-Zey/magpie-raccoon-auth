@@ -181,22 +181,24 @@ test("public ids: every catalog model has a clean slug, display name contains it
   }
 })
 
-test("fallback models: current catalog only, no guessed limits for unknown models, sub-1M get tags", () => {
+test("fallback models: current catalog only, live 512K limits, sub-1M get tags", () => {
   const ids = I.FALLBACK_MODELS.map((m) => m.id)
   for (const dead of I.DELISTED_MODEL_IDS) assert.equal(ids.includes(dead), false, `${dead} is delisted`)
   for (const id of ["raccoon-090dd3", "sn-minimax-m4", "sn-glm-5-4", "sn-sensenova-6-9-flash", "sn-deepseek-v4-1-flash-1017"]) {
     assert.equal(ids.includes(id), true, `${id} is in the current catalog`)
   }
   const cfg = I.configModels()
-  assert.equal(cfg["raccoon-chat"].limit.context, 180_000)
-  assert.equal(cfg["raccoon-chat"].tag, "180K")
+  assert.equal("raccoon-chat" in cfg, false)
   assert.equal(cfg["sensenova-6.8-flash-lite"].limit.context, 262_144)
   assert.equal(cfg["sensenova-6.8-flash-lite"].limit.output, 65_536)
   assert.equal(cfg["sensenova-6.8-flash-lite"].tag, "262K")
-  assert.equal(cfg["qwen4-max"].limit.context, 1_000_000)
-  assert.equal("tag" in cfg["qwen4-max"], false)
-  assert.equal("limit" in cfg["glm-5.4"], false)
-  assert.equal("tag" in cfg["glm-5.4"], false)
+  assert.equal(cfg["qwen4-max"].limit.context, 512_000)
+  assert.equal(cfg["qwen4-max"].tag, "512K")
+  assert.equal(cfg["glm-5.4"].limit.context, 512_000)
+  assert.equal(cfg["glm-5.4"].limit.output, 100_000)
+  assert.equal(cfg["glm-5.4"].tag, "512K")
+  assert.equal(cfg["glm-5.4"].attachment, true)
+  assert.equal(cfg["minimax-m4"].rate, 0.75)
   assert.equal(cfg["glm-5.3-flash"].attachment, true)
   assert.deepEqual(cfg["glm-5.3-flash"].modalities.input, ["text", "image"])
   for (const [key, m] of Object.entries(cfg)) {
@@ -475,15 +477,16 @@ test("config hook: migrates old raw keys to public ids, refreshes limits/tags, d
     await plugin.config(cfg)
     const models = cfg.provider.raccoon.models
     assert.equal("sn-deepseek-v4-1-flash-1214" in models, false)
-    assert.equal(models["deepseek-v4.1-flash-1214"].limit.context, 1_000_000)
+    assert.equal(models["deepseek-v4.1-flash-1214"].limit.context, 512_000)
     assert.equal(models["deepseek-v4.1-flash-1214"].name, "DeepSeek V4.1 Flash 1214")
-    assert.equal("tag" in models["deepseek-v4.1-flash-1214"], false)
+    assert.equal(models["deepseek-v4.1-flash-1214"].tag, "512K")
     assert.equal(models["sensenova-6.8-flash-lite"].limit.context, 262_144)
     assert.equal(models["sensenova-6.8-flash-lite"].limit.output, 65_536)
     assert.equal(models["sensenova-6.8-flash-lite"].tag, "262K")
     assert.equal("sn-glm-5-3" in models, false)
-    assert.equal("limit" in models["glm-5.4"], false)
-    assert.equal("tag" in models["glm-5.4"], false)
+    assert.equal(models["glm-5.4"].limit.context, 512_000)
+    assert.equal(models["glm-5.4"].limit.output, 100_000)
+    assert.equal(models["glm-5.4"].tag, "512K")
     assert.equal(models["sn-dynamic"].limit.context, 1_000_000)
     assert.equal(models["sn-dynamic"].tag, "beta")
     assert.equal(models["sn-dynamic-small"].limit.context, 300_000)
@@ -509,6 +512,8 @@ test("config hook: delisted models are dropped by public slug, raw id and spelli
             "sn-sensenova-6-8-flash": { limit: { context: 1_000_000 } },
             "glm-5.3-p": { limit: { context: 1_000_000 } },
             "glm-5.3-flash": { limit: { context: 1_000_000 }, tag: "1M" },
+            "raccoon-chat": { limit: { context: 180_000 }, tag: "180K" },
+            "raccoon-chat-ml-5-5": { limit: { context: 180_000 } },
           },
         },
       },
@@ -523,17 +528,21 @@ test("config hook: delisted models are dropped by public slug, raw id and spelli
       "deepseek-v4.1-flash",
       "sn-sensenova-6-8-flash",
       "glm-5.3-p",
+      "raccoon-chat",
+      "raccoon-chat-ml-5-5",
     ]) {
       assert.equal(dead in models, false, `${dead} should be migrated out`)
     }
     assert.equal(I.isDelistedModel("glm-5.3"), true)
     assert.equal(I.isDelistedModel("sn-glm-5-3"), true)
     assert.equal(I.isDelistedModel("sensenova-6.8.flash"), true)
+    assert.equal(I.isDelistedModel("raccoon-chat-ml-5-5"), true)
+    assert.equal(I.isDelistedModel("raccoon-chat"), true)
     assert.equal(I.isDelistedModel("glm-5.3-flash"), false)
     assert.equal(I.isDelistedModel("sensenova-6.8-flash-lite"), false)
     assert.equal(models["glm-5.3-flash"].name, "GLM-5.3-Flash")
-    assert.equal(models["glm-5.3-flash"].limit.context, 1_000_000)
-    assert.equal("tag" in models["glm-5.3-flash"], false)
+    assert.equal(models["glm-5.3-flash"].limit.context, 512_000)
+    assert.equal(models["glm-5.3-flash"].tag, "512K")
   } finally {
     restore()
   }

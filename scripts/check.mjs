@@ -110,6 +110,7 @@ check("旧 claim-page 标记与新行为标记都在 index.mjs", () => {
     "function requestModelRemap",
     "function publicModelInfo",
     "function echoModelId",
+    "function withErrorModel",
     "autoDailyClaim",
     "function autoClaimToday",
     "RACCOON_AUTO_CLAIM",
@@ -152,7 +153,7 @@ check("模型元数据：公开 id 含于显示名、1M 归一、<1M tag ≤16 �
     if (name.toLowerCase().includes(raw.toLowerCase())) return `${raw} 的显示名泄漏 raw id`
   }
   const ids = new Set(I.FALLBACK_MODELS.map((m) => m.id))
-  for (const dead of ["raccoon-8c4485", "sn-kimi-k3", "sn-deepseek-v4-1-flash", "sn-glm-5-3", "sn-sensenova-6-8-flash"]) {
+  for (const dead of ["raccoon-8c4485", "raccoon-chat-ml-5-5", "sn-kimi-k3", "sn-deepseek-v4-1-flash", "sn-glm-5-3", "sn-sensenova-6-8-flash"]) {
     if (ids.has(dead)) return `兜底目录仍含已下线 ${dead}`
   }
   const sample = I.parseCatalog({

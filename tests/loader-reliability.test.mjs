@@ -511,3 +511,84 @@ test("loader: caller abort answers 499 request_aborted", async () => {
     restore()
   }
 })
+
+test("loader: 400/404 upstream errors carry the upstream model id on header and JSON body", async () => {
+  setup()
+  const seen = []
+  globalThis.fetch = async (url, init) => {
+    seen.push(JSON.parse(init.body).model)
+    return jsonResponse({ error: { message: "model not found", type: "invalid_request_error" } }, 404)
+  }
+  try {
+    const { loader } = await makeLoader(authOf())
+    const res = await loader.fetch(chatRequest("sensenova-6.8-flash-lite"))
+    assert.equal(res.status, 404)
+    assert.equal(seen[0], "sn-sensenova-6-8-flash-lite")
+    assert.equal(res.headers.get("x-magpie-error-model"), "sn-sensenova-6-8-flash-lite")
+    const body = await res.json()
+    assert.equal(body.model, "sn-sensenova-6-8-flash-lite")
+    assert.equal(body.error.model, "sn-sensenova-6-8-flash-lite")
+    assert.equal(body.error.message, "model not found")
+  } finally {
+    restore()
+  }
+})
+
+test("loader: non-JSON 400 passes through with the upstream model id header", async () => {
+  setup()
+  globalThis.fetch = async () => new Response("bad request", { status: 400, headers: { "content-type": "text/plain" } })
+  try {
+    const { loader } = await makeLoader(authOf())
+    const res = await loader.fetch(chatRequest("sn-qwen4-max"))
+    assert.equal(res.status, 400)
+    assert.equal(res.headers.get("x-magpie-error-model"), "sn-qwen4-max")
+    assert.equal(await res.text(), "bad request")
+  } finally {
+    restore()
+  }
+})
+
+test("loader: decorated 429/403/5xx errors carry the upstream model id", async () => {
+  setup()
+  globalThis.fetch = async () => jsonResponse({ message: "too many requests" }, 429, { "retry-after": "5" })
+  try {
+    const { loader } = await makeLoader(authOf())
+    const res = await loader.fetch(chatRequest("glm-5.4"))
+    assert.equal(res.status, 429)
+    assert.equal(res.headers.get("x-magpie-error-model"), "sn-glm-5-4")
+    const body = await res.json()
+    assert.equal(body.model, "sn-glm-5-4")
+    assert.equal(body.error.model, "sn-glm-5-4")
+  } finally {
+    restore()
+  }
+})
+
+test("loader: reasoning alias scope matches the remapped public slug", async () => {
+  setup()
+  const seen = []
+  globalThis.fetch = async (url, init) => {
+    seen.push(JSON.parse(init.body))
+    return jsonResponse({ model: "sn-sensenova-6-8-flash-lite", choices: [{ message: { content: "ok" } }] })
+  }
+  try {
+    const { loader } = await makeLoader(authOf())
+    const withAlias = {
+      messages: [
+        { role: "user", content: "hi" },
+        { role: "assistant", content: "", reasoning: "r", reasoning_content: "r" },
+      ],
+    }
+    await loader.fetch(chatRequest("sensenova-6.8-flash-lite", withAlias))
+    assert.equal(seen[0].model, "sn-sensenova-6-8-flash-lite")
+    assert.equal("reasoning" in seen[0].messages[1], false)
+    assert.equal(seen[0].messages[1].reasoning_content, "r")
+
+    await loader.fetch(chatRequest("qwen4-max", withAlias))
+    assert.equal(seen[1].model, "sn-qwen4-max")
+    assert.equal(seen[1].messages[1].reasoning, "r")
+    assert.equal(seen[1].messages[1].reasoning_content, "r")
+  } finally {
+    restore()
+  }
+})

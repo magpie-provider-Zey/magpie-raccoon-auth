@@ -133,30 +133,30 @@ function clientChatHeaders(plat = process.platform, arch = process.arch) {
 
 // Fallback catalog, used only when the account's live catalog cannot be read
 // and no last-good snapshot exists (marked fellBack so magpie never routes by
-// it as the account's plan). Current account catalog models only; the old
-// raccoon-8c4485 / sn-kimi-k3 / sn-deepseek-v4-1-flash / sn-glm-5-3 /
-// sn-sensenova-6-8-flash ids are gone. Models whose limits the repo does not
-// know (sn-glm-5-4) carry no guessed context/output: "has a value, write it".
+// it as the account's plan). Mirrors the account catalog: context/output,
+// vision, rates and thinking come from what the catalog reports; retired ids
+// (raccoon-8c4485 / raccoon-chat-ml-5-5 / sn-kimi-k3 / sn-deepseek-v4-1-flash
+// / sn-glm-5-3 / sn-sensenova-6-8-flash) are not listed.
 const FALLBACK_MODELS = [
-  { id: "raccoon-090dd3", name: "Raccoon-Work", context: 1_000_000, output: 100_000, images: true, reasoning: true, rate: 1, free: false },
-  { id: "raccoon-19b265", name: "Raccoon-Work-260817-A", context: 1_000_000, output: 100_000, images: false, reasoning: true, rate: 1, free: false },
-  { id: "raccoon-405a1c", name: "Raccoon-Work-260817-B", context: 1_000_000, output: 100_000, images: false, reasoning: true, rate: 1, free: false },
-  { id: "raccoon-chat-ml-5-5", name: "Raccoon Chat (默认)", context: 180_000, output: 80_000, images: false, reasoning: true, rate: 1, free: false },
+  { id: "raccoon-090dd3", name: "Raccoon-Work", context: 512_000, output: 100_000, images: true, reasoning: true, rate: 1, free: false },
+  { id: "raccoon-19b265", name: "Raccoon-Work-260817-A", context: 512_000, output: 100_000, images: false, reasoning: true, rate: 1, free: false },
+  { id: "raccoon-405a1c", name: "Raccoon-Work-260817-B", context: 512_000, output: 100_000, images: false, reasoning: true, rate: 1, free: false },
   { id: "sn-sensenova-6-8-flash-lite", name: "SenseNova-6.8-Flash-Lite", context: 262_144, output: 65_536, images: true, reasoning: true, rate: 0, rateWas: 0.5, free: true },
-  { id: "sn-sensenova-6-9-flash", name: "SenseNova-6.9-Flash", context: 1_000_000, output: 100_000, images: true, reasoning: true, rate: 0, rateWas: 0.5, free: true },
-  { id: "sn-qwen4-max", name: "Qwen4-Max", context: 1_000_000, output: 100_000, images: true, reasoning: true, rate: 0.75, free: false },
-  { id: "sn-minimax-m4", name: "MiniMax-M4", context: 1_000_000, output: 262_144, images: true, reasoning: true, rate: 0.8, rateWas: 1, free: false },
-  { id: "sn-glm-5-4", name: "GLM-5.4", images: false, reasoning: true, free: false },
-  { id: "sn-glm-5-3-flash", name: "GLM-5.3-Flash", context: 1_000_000, output: 100_000, images: true, reasoning: true, rate: 0.2, free: false },
-  { id: "sn-deepseek-v4-1-flash-1017", name: "DeepSeek-V4.1-Flash-1017", context: 1_000_000, output: 100_000, images: true, reasoning: true, rate: 0.25, rateWas: 0.5, free: false },
-  { id: "sn-kimi-k3-1-pro", name: "Kimi K3.1 Pro", context: 1_000_000, output: 100_000, images: true, reasoning: true, rate: 1, free: false },
-  { id: "sn-deepseek-v4-1-flash-1214", name: "DeepSeek V4.1 Flash 1214", context: 1_000_000, output: 100_000, images: true, reasoning: true, rate: 0.45, rateWas: 0.5, free: false },
+  { id: "sn-sensenova-6-9-flash", name: "SenseNova-6.9-Flash", context: 512_000, output: 100_000, images: true, reasoning: true, rate: 0, rateWas: 0.5, free: true },
+  { id: "sn-qwen4-max", name: "Qwen4-Max", context: 512_000, output: 100_000, images: true, reasoning: true, rate: 0.75, free: false },
+  { id: "sn-minimax-m4", name: "MiniMax-M4", context: 512_000, output: 262_144, images: true, reasoning: true, rate: 0.75, rateWas: 1, free: false },
+  { id: "sn-glm-5-4", name: "GLM-5.4", context: 512_000, output: 100_000, images: true, reasoning: true, rate: 1, free: false },
+  { id: "sn-glm-5-3-flash", name: "GLM-5.3-Flash", context: 512_000, output: 100_000, images: true, reasoning: true, rate: 0.2, free: false },
+  { id: "sn-deepseek-v4-1-flash-1017", name: "DeepSeek-V4.1-Flash-1017", context: 512_000, output: 100_000, images: true, reasoning: true, rate: 0.25, rateWas: 0.5, free: false },
+  { id: "sn-kimi-k3-1-pro", name: "Kimi K3.1 Pro", context: 512_000, output: 100_000, images: true, reasoning: true, rate: 1, free: false },
+  { id: "sn-deepseek-v4-1-flash-1214", name: "DeepSeek V4.1 Flash 1214", context: 512_000, output: 100_000, images: true, reasoning: true, rate: 0.45, rateWas: 0.5, free: false },
 ]
 
 // Vendor ids retired from the catalog: a config that still carries one is
 // migrated out instead of listed again.
 const DELISTED_MODEL_IDS = new Set([
   "raccoon-8c4485",
+  "raccoon-chat-ml-5-5",
   "sn-kimi-k3",
   "sn-deepseek-v4-1-flash",
   "sn-glm-5-3",
@@ -1962,7 +1962,7 @@ function restrictedSaid(payload, text) {
 // 200109, and null for any other answer, which goes on as it came. Only a
 // 429's body is read here: it is the status the restriction comes with,
 // and any other answer, a stream above all, is left unread.
-async function restrictedAnswer(res, signInState, secret) {
+async function restrictedAnswer(res, signInState, secret, model = "") {
   if (res.status !== 429) return null
   let text = ""
   try {
@@ -1983,13 +1983,17 @@ async function restrictedAnswer(res, signInState, secret) {
   const message = `${said}${said.includes(String(RESTRICTED_CODE)) ? "" : ` [${RESTRICTED_CODE}]`}（这个账号暂停使用 3 小时）`
   const resetsAt = Math.ceil(Date.now() / 1000) + RESTRICTED_REST_S
   return new Response(
-    JSON.stringify({ error: { message, type: "raccoon_restricted", code: RESTRICTED_CODE, resets_at: resetsAt } }),
+    JSON.stringify({
+      ...(model ? { model } : {}),
+      error: { ...(model ? { model } : {}), message, type: "raccoon_restricted", code: RESTRICTED_CODE, resets_at: resetsAt },
+    }),
     {
       status: 429,
       headers: {
         "Content-Type": "application/json",
         "Retry-After": String(RESTRICTED_REST_S),
         "X-Magpie-Sign-In": signInState,
+        ...(model ? { "x-magpie-error-model": model } : {}),
       },
     },
   )
@@ -2660,11 +2664,16 @@ function resetAccountCooldowns() {
   cooldowns.clear()
 }
 
-function jsonErrorResponse(status, { message, type, code }, headers = {}) {
+function jsonErrorResponse(status, { message, type, code, model }, headers = {}) {
   const h = new Headers(headers)
   if (!h.has("Content-Type")) h.set("Content-Type", "application/json; charset=utf-8")
   if (status === 401 && !h.has("X-Magpie-Sign-In")) h.set("X-Magpie-Sign-In", "expired")
-  return new Response(JSON.stringify({ error: { message: redactText(message), type, code, status } }), {
+  if (model && !h.has("x-magpie-error-model")) h.set("x-magpie-error-model", model)
+  const body = {
+    ...(model ? { model } : {}),
+    error: { ...(model ? { model } : {}), message: redactText(message), type, code, status },
+  }
+  return new Response(JSON.stringify(body), {
     status,
     headers: h,
   })
@@ -2703,6 +2712,7 @@ function classifyUpstreamError({
   signInState = "expired",
   secret = "",
   now = Date.now(),
+  model = "",
 } = {}) {
   const code = Number(status) || 0
   const raw = String(text ?? "")
@@ -2719,14 +2729,19 @@ function classifyUpstreamError({
     if (value) passthrough[name] = redactText(value)
   }
   const kept = signInState === "renewed" ? "renewed" : "kept"
+  // The upstream id actually sent names which model an error came from; it is
+  // carried on every classified error so 400/401/403/429/5xx can be told apart.
+  const modelField = model ? { model } : {}
+  const modelHeader = model ? { "x-magpie-error-model": model } : {}
 
   if (code === 401) {
     return {
       status: 401,
+      ...modelField,
       code: "sign_in_expired",
       type: "authentication_error",
       message: said || "商汤小浣熊登录态已过期，请重新登录",
-      headers: { ...passthrough, "X-Magpie-Sign-In": signInState === "kept" ? "kept" : "expired" },
+      headers: { ...passthrough, ...modelHeader, "X-Magpie-Sign-In": signInState === "kept" ? "kept" : "expired" },
       retryAfterMs: 0,
       cooldownMs: 0,
     }
@@ -2736,10 +2751,11 @@ function classifyUpstreamError({
     if (restrictedSaid(data, raw) || RISK_CONTROL_PATTERN.test(probe)) {
       return {
         status: 403,
+        ...modelField,
         code: "raccoon_risk_control",
         type: "permission_error",
         message: withHint(said, "上游风控拦截（403），不是登录失效：请降低并发、稍后再试或更换网络出口"),
-        headers: { ...passthrough, "X-Magpie-Sign-In": kept },
+        headers: { ...passthrough, ...modelHeader, "X-Magpie-Sign-In": kept },
         retryAfterMs: 0,
         cooldownMs: RISK_COOLDOWN_MS,
       }
@@ -2747,20 +2763,22 @@ function classifyUpstreamError({
     if (CONTENT_FILTER_PATTERN.test(probe)) {
       return {
         status: 403,
+        ...modelField,
         code: "raccoon_content_filtered",
         type: "permission_error",
         message: withHint(said, "上游内容审核拦截（403）：请修改提问或附件后重试"),
-        headers: { ...passthrough, "X-Magpie-Sign-In": kept },
+        headers: { ...passthrough, ...modelHeader, "X-Magpie-Sign-In": kept },
         retryAfterMs: 0,
         cooldownMs: 0,
       }
     }
     return {
       status: 403,
+      ...modelField,
       code: "raccoon_permission_denied",
       type: "permission_error",
       message: withHint(said, "当前账号没有该模型或功能的权限（403）：请确认已在小浣熊开通，或换一个模型/账号再试"),
-      headers: { ...passthrough, "X-Magpie-Sign-In": kept },
+      headers: { ...passthrough, ...modelHeader, "X-Magpie-Sign-In": kept },
       retryAfterMs: 0,
       cooldownMs: 0,
     }
@@ -2771,10 +2789,11 @@ function classifyUpstreamError({
     const retrySeconds = Math.max(1, Math.ceil((rawMs > 0 ? rawMs : cooldownMs) / 1000))
     return {
       status: 429,
+      ...modelField,
       code: "rate_limited",
       type: "rate_limited",
       message: withHint(said || "上游返回 429", `上游限流，请约 ${retrySeconds} 秒后再试`),
-      headers: { ...passthrough, "retry-after": String(retrySeconds), "X-Magpie-Sign-In": kept },
+      headers: { ...passthrough, ...modelHeader, "retry-after": String(retrySeconds), "X-Magpie-Sign-In": kept },
       retryAfterMs: rawMs,
       cooldownMs,
     }
@@ -2789,10 +2808,11 @@ function classifyUpstreamError({
     const errorCode = code === 504 ? "upstream_timeout" : code === 503 ? "upstream_unavailable" : "upstream_error"
     return {
       status: code,
+      ...modelField,
       code: errorCode,
       type: errorCode,
       message: withHint(said, hint),
-      headers: { ...passthrough, "X-Magpie-Sign-In": kept },
+      headers: { ...passthrough, ...modelHeader, "X-Magpie-Sign-In": kept },
       retryAfterMs: 0,
       cooldownMs: 0,
     }
@@ -2800,10 +2820,12 @@ function classifyUpstreamError({
   return null
 }
 
-function classifyThrownError(err, { signInState = "kept" } = {}) {
+function classifyThrownError(err, { signInState = "kept", model = "" } = {}) {
   const name = String(err?.name ?? "")
   const code = String(err?.code ?? "")
   const kept = signInState === "renewed" ? "renewed" : "kept"
+  const modelField = model ? { model } : {}
+  const modelHeader = model ? { "x-magpie-error-model": model } : {}
   const isTimeout =
     name === "TimeoutError" ||
     code === "first_byte_timeout" ||
@@ -2819,10 +2841,11 @@ function classifyThrownError(err, { signInState = "kept" } = {}) {
       : "等待商汤小浣熊响应超时，请稍后重试"
     return {
       status: 504,
+      ...modelField,
       code: "upstream_timeout",
       type: "upstream_timeout",
       message,
-      headers: { "X-Magpie-Sign-In": kept },
+      headers: { ...modelHeader, "X-Magpie-Sign-In": kept },
       retryAfterMs: 0,
       cooldownMs: 0,
     }
@@ -2830,20 +2853,22 @@ function classifyThrownError(err, { signInState = "kept" } = {}) {
   if (name === "AbortError" || code === "ABORT_ERR" || code === "request_aborted") {
     return {
       status: 499,
+      ...modelField,
       code: "request_aborted",
       type: "request_aborted",
       message: "请求已取消（客户端中断或超时中止）",
-      headers: { "X-Magpie-Sign-In": kept },
+      headers: { ...modelHeader, "X-Magpie-Sign-In": kept },
       retryAfterMs: 0,
       cooldownMs: 0,
     }
   }
   return {
     status: 502,
+    ...modelField,
     code: "upstream_error",
     type: "upstream_error",
     message: `请求商汤小浣熊失败：${redactText(err?.message ?? err)}（上游暂时不可用，请稍后重试）`,
-    headers: { "X-Magpie-Sign-In": kept },
+    headers: { ...modelHeader, "X-Magpie-Sign-In": kept },
     retryAfterMs: 0,
     cooldownMs: 0,
   }
@@ -2854,10 +2879,10 @@ function thrownErrorResponse(err, opts = {}) {
   return jsonErrorResponse(info.status, info, info.headers)
 }
 
-async function decorateUpstreamError(res, { signInState = "kept", secret = "", accountKey = "", now = Date.now() } = {}) {
+async function decorateUpstreamError(res, { signInState = "kept", secret = "", accountKey = "", now = Date.now(), model = "" } = {}) {
   if (!(res.status >= 400)) return null
   if (res.status === 429) {
-    const restricted = await restrictedAnswer(res, signInState, secret)
+    const restricted = await restrictedAnswer(res, signInState, secret, model)
     if (restricted) return restricted
   }
   if (!(res.status === 401 || res.status === 403 || res.status === 429 || res.status >= 500)) return null
@@ -2869,7 +2894,7 @@ async function decorateUpstreamError(res, { signInState = "kept", secret = "", a
   try {
     payload = text ? JSON.parse(text) : null
   } catch {}
-  const info = classifyUpstreamError({ status: res.status, text, payload, headers: res.headers, signInState, secret, now })
+  const info = classifyUpstreamError({ status: res.status, text, payload, headers: res.headers, signInState, secret, now, model })
   if (!info) return null
   if (info.cooldownMs > 0 && accountKey) noteAccountCooldown(accountKey, info.cooldownMs, now)
   try {
@@ -2877,10 +2902,54 @@ async function decorateUpstreamError(res, { signInState = "kept", secret = "", a
   } catch {}
   const headers = new Headers(info.headers)
   headers.set("Content-Type", "application/json; charset=utf-8")
-  return new Response(JSON.stringify({ error: { message: redactText(info.message), type: info.type, code: info.code, status: info.status } }), {
-    status: info.status,
-    headers,
-  })
+  return new Response(
+    JSON.stringify({
+      ...(model ? { model } : {}),
+      error: {
+        ...(model ? { model } : {}),
+        message: redactText(info.message),
+        type: info.type,
+        code: info.code,
+        status: info.status,
+      },
+    }),
+    {
+      status: info.status,
+      headers,
+    },
+  )
+}
+
+// withErrorModel passes an upstream non-2xx answer through unchanged except for
+// naming the upstream model id on the response (header, and JSON body model /
+// error.model when the body is a JSON object), so a 400/404 can be traced to
+// the id that was sent.
+async function withErrorModel(res, model) {
+  if (!model || !(res.status >= 400)) return res
+  const headers = new Headers(res.headers)
+  if (!headers.has("x-magpie-error-model")) headers.set("x-magpie-error-model", model)
+  let text = ""
+  try {
+    text = await res.clone().text()
+  } catch {
+    return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
+  }
+  let data = null
+  try {
+    data = text ? JSON.parse(text) : null
+  } catch {}
+  if (data && typeof data === "object" && !Array.isArray(data)) {
+    const next = { ...data }
+    if (next.model === undefined) next.model = model
+    if (next.error && typeof next.error === "object" && !Array.isArray(next.error)) {
+      next.error = { ...next.error }
+      if (next.error.model === undefined) next.error.model = model
+    }
+    headers.delete("content-length")
+    headers.delete("content-encoding")
+    return new Response(JSON.stringify(next), { status: res.status, statusText: res.statusText, headers })
+  }
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
 }
 
 // fetchWithFirstByteTimeout bounds the wait for response headers (the first
@@ -4450,6 +4519,12 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
                 bodyText = JSON.stringify(parsedBody)
               }
             }
+            // The id actually going upstream names which model an error came
+            // from (x-magpie-error-model / error.model on every failure).
+            const upstreamModel =
+              parsedBody && typeof parsedBody === "object" && !Array.isArray(parsedBody) && typeof parsedBody.model === "string"
+                ? parsedBody.model
+                : requestedModel
             // magpie#7668: direct probes saw SenseNova 6.8 Flash reject
             // a replayed `reasoning` alias on stream and non-stream chat, with
             // equal/different values, and on any message role — but that is
@@ -4459,8 +4534,10 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
             // is left intact, and user/tool turns are never touched. Magpie
             // core keeps `reasoning_content` and drops only `reasoning`, so
             // the reasoning text survives. Exact ids measured with that 400;
-            // an id-parts test would also match never-measured ids.
-            const modelName = String(requestedModel).split("/").pop() || ""
+            // an id-parts test would also match never-measured ids. The scope
+            // is read from the remapped upstream id, so the public slug
+            // (sensenova-6.8-flash-lite) lands in the same set.
+            const modelName = String(upstreamModel).split("/").pop() || ""
             const inScope = FLASH68_RACCOON_IDS.has(modelName.toLowerCase())
             let chatPath = false
             try {
@@ -4495,6 +4572,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
                   message: redactText(e?.message ?? String(e)),
                   type: expired ? "authentication_error" : "upstream_error",
                   code: expired ? "sign_in_expired" : "auth_refresh_failed",
+                  model: echoModel || requestedModel,
                 },
                 { "X-Magpie-Sign-In": expired ? "expired" : "kept" },
               )
@@ -4522,6 +4600,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
                       message: "当前请求的模型在账号目录中已禁用或不可用，已在本地拦截（未向上游发送请求）",
                       type: "permission_error",
                       code: "raccoon_model_unavailable",
+                      model: echoModel || requestedModel,
                     },
                     { "X-Magpie-Sign-In": didRenew ? "renewed" : "kept" },
                   )
@@ -4576,7 +4655,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
             try {
               res = await sendOnce(a)
             } catch (e) {
-              return thrownErrorResponse(e, { signInState: didRenew ? "renewed" : "kept" })
+              return thrownErrorResponse(e, { signInState: didRenew ? "renewed" : "kept", model: upstreamModel })
             }
             // 401 is marked expired only when the sign-in really is refused:
             // no refresh is available, the refresh endpoint itself said
@@ -4606,7 +4685,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
                   try {
                     res = await sendOnce(a)
                   } catch (e) {
-                    return thrownErrorResponse(e, { signInState: "renewed" })
+                    return thrownErrorResponse(e, { signInState: "renewed", model: upstreamModel })
                   }
                   signInExpired = res.status === 401
                 }
@@ -4629,6 +4708,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
                 secret: a?.access,
                 accountKey: cooldownKey,
                 now: Date.now(),
+                model: upstreamModel,
               })
               try {
                 streamCleanup?.()
@@ -4636,7 +4716,10 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
               if (decorated) return decorated
               const headers = new Headers(res.headers)
               headers.set("X-Magpie-Sign-In", signInState)
-              return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
+              return withErrorModel(
+                new Response(res.body, { status: res.status, statusText: res.statusText, headers }),
+                upstreamModel,
+              )
             }
             const idleMs = envMs("RACCOON_STREAM_IDLE_MS", DEFAULT_STREAM_IDLE_MS)
             const firstChunkMs = envMs("RACCOON_STREAM_FIRST_MS", DEFAULT_STREAM_FIRST_MS)
@@ -4859,6 +4942,7 @@ export const _internal = {
   resetAccountCooldowns,
   accountCooldownResponse,
   decorateUpstreamError,
+  withErrorModel,
   fetchWithFirstByteTimeout,
   restrictedSaid,
   restrictedAnswer,
