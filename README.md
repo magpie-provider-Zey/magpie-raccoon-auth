@@ -11,7 +11,7 @@
 [![models](https://img.shields.io/badge/models-account%20catalog-6ea8fe)](#模型目录)
 [![license](https://img.shields.io/badge/license-MIT-111111)](NOTICE.md)
 
-<sub>私人仓库 · 仅限受邀成员使用 · 基于 <code>magpie-community/plugins</code> packages/raccoon 0.1.34 · 维护 <a href="https://github.com/Zey0829">Zey0829</a></sub>
+<sub>非官方 · 独立分支 · 基于 <code>magpie-community/plugins</code> packages/raccoon 0.1.34 · 维护 <a href="https://github.com/Zey0829">Zey0829</a></sub>
 
 </div>
 
