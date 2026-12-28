@@ -130,10 +130,10 @@
 | `RACCOON_CAPTCHA_BROWSER` | 自动探测 | 指定 Edge/Chrome 可执行文件路径 |
 | `RACCOON_AUTO_CLAIM_TIMEOUT_MS` | `90000` | 自动领取总预算毫秒（夹在 15000–180000） |
 
-- 领取页保留作回落：`captchaCheckIn` 如实回报 `captcha` 结局并写明领取位置，**插件不替人解验证码**，不会假装成功。
+- 领取页保留作回落：`captchaCheckIn` 如实回报 `captcha` 结局并写明领取位置，**插件不替人解验证码**，不会假装成功。magpie 的签到通知会把原因里的 URL、查询串、IP 和域名删掉并截到 100 字（`checkinReason`），所以消息里不放本机地址：领取页已自动打开时写「领取页已在浏览器打开，拖一次滑块就领取」，没打开时写「也可在 magpie 小浣熊卡片点「领取每日积分」」。
 - 用量卡片的「领取每日积分」按钮（#2290）：点击后只在用户浏览器里打开 `https://xiaohuanxiong.com/work`，由小浣熊自己的网页弹出领取卡片、运行验证码；插件不为它发任何请求。收入账单里出现当日的 `daily_grant` 或跨入次日，按钮消失。
 - 本机领取页（`ensureClaimPage` / `claimPageUrl`）：只监听 `127.0.0.1`（端口 3470–3474，优先复用 `raccoon-claim-page.json` 里的 port + key，重启后旧链接仍可打开），随机 18 位 hex key，HTML 里不含任何 token。只把浏览器验证得到的 `captcha_param` 连同本账号 token 提交给 `/api/web/points/v2/daily-claim/prepare` 与 `/api/web/points/v2/daily-claim`。验证码 SDK 由浏览器从 `o.alicdn.com` 加载，不随包内置，离线不可用。
-- 自动打开浏览器默认开启；仅在北京时间 05:00–23:00 之间、且 6 小时内既未打开也未看过领取页时才自动打开。设置 `RACCOON_CLAIM_PAGE_AUTO_OPEN=0`（`false` / `off` / `no` 同样有效）可关闭自动打开；领取页和签到消息里的本机地址仍然可用。领取页报错同样经过脱敏。
+- 自动打开浏览器默认开启；不设时段门（签到回落在北京时间 0 点后，正是需要它的时候），只在 6 小时内既未打开也未看过领取页时才自动打开。设置 `RACCOON_CLAIM_PAGE_AUTO_OPEN=0`（`false` / `off` / `no` 同样有效）可关闭自动打开，领取页仍在本机提供。领取页报错同样经过脱敏。
 
 ## 安装与测试
 
@@ -186,7 +186,7 @@ assets/icon.png       插件图标
 - 首包 / 首块 / 空闲超时只作用于流式请求；非流式 JSON 请求保持原有行为。
 - 回显始终改写为请求的公开模型 id；目录里没有的新模型若请求方给出未知 id，会按请求的 id 回显；已知模型（含 `api.id` / 旧 `sn-` 别名 / 显示名输入）统一回显目录公开 id，不泄漏上游 raw id。
 - 目录里的权限 / 套餐字段名若与插件识别的 `visible` / `hidden` / `available` / `permission` / `status` / `plan` / `pro_only` 等不一致，可能不会被过滤；此时只保证不请求匿名目录与过滤为空时回退原目录。
-- 静默自动领取依赖本机 Edge/Chrome；找不到浏览器或没有桌面环境时会回落到可见领取页。阿里云小浣熊若调整 SceneId、风控策略或滑块 DOM，需要更新 `auto-claim.mjs` 里的常量与选择器。
+- 静默自动领取依赖本机 Edge/Chrome；找不到浏览器或没有桌面环境时会回落到可见领取页。隐藏浏览器用 `--headless=new` 启动并带 `--edge-skip-compat-layer-relaunch` 与 `--disable-sync`（Edge 兼容层重启会让启动的子进程退出、浏览器换 PID 继续监听同一调试端口）；判断浏览器是否起来看调试端口而不是子进程，清理用 CDP `Browser.close` 关掉端口上的浏览器再删临时配置目录。阿里云小浣熊若调整 SceneId、风控策略或滑块 DOM，需要更新 `auto-claim.mjs` 里的常量与选择器。
 - 领取页的阿里云验证码 SDK 由浏览器从 `o.alicdn.com` 加载，离线不可用；领取页不会也不需要在本机保存厂商 token。
 - `RACCOON_CLAIM_PAGE_AUTO_OPEN` 关闭只影响自动开标签页，不会停止插件提供领取页。
 - 每日池的到期批次按「先到期先扣」估算，不是官方财务值；账单缺到期日、页数超限或任一页失败时会回退。

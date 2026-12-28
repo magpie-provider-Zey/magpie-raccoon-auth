@@ -215,13 +215,13 @@ test("beijingTodayKey: crosses the day at 16:00 UTC", () => {
   assert.equal(I.beijingTodayKey(Date.UTC(2026, 11, 17, 16, 0, 0)), "2026-12-18")
 })
 
-test("claimPageOpenDue: waking hours 05:00-23:00 Beijing and six-hour gaps", () => {
+test("claimPageOpenDue: any hour, six-hour gaps since open or view", () => {
   const at = (utcHour, utcMinute = 0) => Date.UTC(2026, 11, 17, utcHour, utcMinute)
-  assert.equal(I.claimPageOpenDue(at(20, 59)), false)
+  // the check-in after Beijing midnight (16:00 UTC) is the one that falls
+  // back to the claim page, so no hour gate stands in its way
+  assert.equal(I.claimPageOpenDue(at(16, 10)), true)
   assert.equal(I.claimPageOpenDue(at(21, 0)), true)
-  assert.equal(I.claimPageOpenDue(at(22, 0)), true)
   assert.equal(I.claimPageOpenDue(at(14, 59)), true)
-  assert.equal(I.claimPageOpenDue(at(15, 0)), false)
   const now = at(22, 0)
   const sixHours = 6 * 60 * 60 * 1000
   assert.equal(I.claimPageOpenDue(now, now - sixHours + 1, 0), false)
@@ -240,25 +240,46 @@ test("claimAutoOpenEnabled: default on, explicit env off values disable", () => 
   const due = Date.UTC(2026, 11, 17, 22, 0)
   assert.equal(I.shouldAutoOpenClaimPage(due, 0, 0, {}), true)
   assert.equal(I.shouldAutoOpenClaimPage(due, 0, 0, { RACCOON_CLAIM_PAGE_AUTO_OPEN: "0" }), false)
-  assert.equal(I.shouldAutoOpenClaimPage(Date.UTC(2026, 11, 17, 15, 0), 0, 0, {}), false)
+  assert.equal(I.shouldAutoOpenClaimPage(Date.UTC(2026, 11, 17, 16, 10), 0, 0, {}), true)
+  assert.equal(I.shouldAutoOpenClaimPage(Date.UTC(2026, 11, 17, 16, 10), 0, Date.UTC(2026, 11, 17, 15, 0), {}), false)
 })
 
-test("captchaCheckIn: always reports captcha honestly and never claims by itself", async () => {
+test("captchaCheckIn: reports captcha honestly and its text survives magpie's checkinReason", async () => {
   let calls = 0
-  const out = await I.captchaCheckIn({ access: "tok" }, async (getToken) => {
+  const opened = await I.captchaCheckIn({ access: "tok" }, async (getToken) => {
     calls++
     assert.equal(getToken(), "tok")
-    return { url: "http://127.0.0.1:3470/?k=abcdef0123456789ab", opened: false }
+    return { url: "http://127.0.0.1:3470/?k=abcdef0123456789ab", opened: true }
   })
   assert.equal(calls, 1)
-  assert.equal(out.outcome, "captcha")
-  assert.match(out.message, /今日每日积分待领取/)
-  assert.match(out.message, /领取页：http:\/\/127\.0\.0\.1:3470/)
-  assert.ok(Date.parse(out.until) > Date.now())
+  assert.equal(opened.outcome, "captcha")
+  assert.match(opened.message, /今日每日积分待领取/)
+  assert.match(opened.message, /领取页已在浏览器打开/)
+  assert.ok(Date.parse(opened.until) > Date.now())
+
+  const notOpened = await I.captchaCheckIn({ access: "tok" }, async () => ({
+    url: "http://127.0.0.1:3470/?k=abcdef0123456789ab",
+    opened: false,
+  }))
+  assert.equal(notOpened.outcome, "captcha")
+  assert.match(notOpened.message, /也可在 magpie 小浣熊卡片点「领取每日积分」/)
 
   const noPage = await I.captchaCheckIn({ access: "tok" }, async () => ({ url: "", opened: false }))
   assert.equal(noPage.outcome, "captcha")
-  assert.match(noPage.message, /领取页没有起来，去客户端领/)
+  assert.match(noPage.message, /也可在 magpie 小浣熊卡片点「领取每日积分」/)
+
+  // magpie's check-in alert drops every url, ip and host and cuts the line at
+  // 100 letters (checkinReason): after that scrub the message must have
+  // nothing dangling and must lose none of its hint.
+  for (const out of [opened, notOpened, noPage]) {
+    assert.equal(/127\.0\.0\.1|localhost|[?&]k=|领取页：/.test(out.message), false, out.message)
+    const scrubbed = out.message
+      .replace(/["'“‘(（<]?[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"'<>“”‘’（）()，。；：、！？]*["'”’)）>]?/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+    assert.ok([...scrubbed].length <= 100, `runes=${[...scrubbed].length}: ${scrubbed}`)
+    assert.match(scrubbed, /今日每日积分待领取/)
+  }
 })
 
 test("claimPageUrl: auto-open switch off never calls the browser; stub page still returns url", async () => {

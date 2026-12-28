@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
+import { createServer } from "node:http"
 import test from "node:test"
 
 import { RACCOON_CLAIM_DEFAULTS as D, _internal as A, humanDragSteps } from "../auto-claim.mjs"
@@ -113,4 +114,52 @@ test("check-in falls back from silent auto-claim to the visible claim page", () 
   assert.equal(calls.length, 2)
   assert.match(src, /import \{ autoDailyClaim \} from "\.\/auto-claim\.mjs"/)
   assert.match(src, /function autoClaimToday\(a\)/)
+})
+
+test("browser args: Edge compat-layer relaunch stays off and a fresh profile stays off sync", () => {
+  const args = A.browserArgs(D, 9461, "C:\\tmp\\raccoon-profile")
+  assert.ok(args.includes("--headless=new"))
+  assert.ok(args.includes("--remote-debugging-port=9461"))
+  assert.ok(args.includes("--user-data-dir=C:\\tmp\\raccoon-profile"))
+  assert.ok(args.includes("--edge-skip-compat-layer-relaunch"))
+  assert.ok(args.includes("--disable-sync"))
+  assert.ok(args.includes("--user-agent=" + D.userAgent))
+  assert.ok(args.includes("about:blank"))
+})
+
+test("attachTarget: an exited spawn pid does not fail while the browser still answers on its port", async () => {
+  const server = createServer((req, res) => {
+    if (req.url === "/json/list") {
+      res.writeHead(200, { "Content-Type": "application/json" })
+      res.end(JSON.stringify([{ type: "page", webSocketDebuggerUrl: "ws://127.0.0.1:1/devtools/page/x" }]))
+    } else {
+      res.writeHead(404)
+      res.end("{}")
+    }
+  })
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const port = server.address().port
+  try {
+    const ws = await A.attachTarget(port, { spawnError: null, exitedAt: Date.now() - 60_000 })
+    assert.equal(ws, "ws://127.0.0.1:1/devtools/page/x")
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+test("attachTarget: an exited pid with no target behind it fails fast", async () => {
+  const probe = createServer()
+  await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve))
+  const port = probe.address().port
+  await new Promise((resolve) => probe.close(resolve))
+  const t0 = Date.now()
+  await assert.rejects(
+    () => A.attachTarget(port, { spawnError: null, exitedAt: Date.now() - 10_000 }),
+    /browser exited before debugging target appeared/,
+  )
+  assert.ok(Date.now() - t0 < 3000, `took ${Date.now() - t0}ms`)
+  await assert.rejects(
+    () => A.attachTarget(port, { spawnError: new Error("ENOENT"), exitedAt: 0 }),
+    /browser failed to start: ENOENT/,
+  )
 })

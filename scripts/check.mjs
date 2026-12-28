@@ -119,6 +119,21 @@ check("旧 claim-page 标记与新行为标记都在 index.mjs", () => {
   return missing.length ? `缺少标记 ${missing.join(", ")}` : ""
 })
 
+check("auto-claim 的 Edge 防重启参数与 CDP 清理标记都在", () => {
+  const text = read("auto-claim.mjs")
+  const markers = [
+    "--edge-skip-compat-layer-relaunch",
+    "--disable-sync",
+    "function browserArgs",
+    "function attachTarget",
+    "function closeBrowser",
+    "Browser.close",
+    "EXIT_GRACE_MS",
+  ]
+  const missing = markers.filter((marker) => !text.includes(marker))
+  return missing.length ? `缺少标记 ${missing.join(", ")}` : ""
+})
+
 check("非测试文件里没有真实凭据、完整手机号或明文日志", () => {
   const scanned = ["index.mjs", "auto-claim.mjs", "opencode.mjs", "opencode2.mjs", "package.json", "README.md", "CHANGELOG.md", "NOTICE.md", "src/redact.mjs", "scripts/check.mjs"]
   const offences = []

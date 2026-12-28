@@ -3628,20 +3628,18 @@ function saveClaimPage(port, key) {
 
 // The caption the check-in lands on is the vendor's own, and magpie paints
 // that outcome with a sentence of its own ("check in in its app"), so a url
-// inside the message never reaches the user. The plugin opens the page
-// itself instead, and only while the user is likely awake or has not looked
-// at it lately: a tab at 03:00 is noise, a second tab beside one that is
-// already open is worse.
-const CLAIM_PAGE_OPEN_FROM_HOUR = 5
-const CLAIM_PAGE_OPEN_TO_HOUR = 23
+// inside the message never reaches the user: checkinReason drops every url,
+// ip and host and cuts the line at 100 letters. The plugin opens the page
+// itself instead, once per six hours and only when neither a page-view nor an
+// earlier open is recent: the check-in that falls back to the claim page
+// runs right after Beijing midnight (magpie checks in once a day, at the
+// hour the user set), so a waking-hours gate kept the page from opening for
+// exactly that check-in.
 const CLAIM_PAGE_OPEN_GAP_MS = 6 * 60 * 60_000
 
-// claimPageOpenDue says whether this check-in should open the browser: in
-// the user's waking hours (Beijing), and only when neither a page-view nor an
-// earlier open is recent.
+// claimPageOpenDue says whether this check-in should open the browser: only
+// when neither a page-view nor an earlier open is recent.
 function claimPageOpenDue(now, lastSeen, lastOpen) {
-  const hour = new Date(now + 8 * 3600_000).getUTCHours()
-  if (hour < CLAIM_PAGE_OPEN_FROM_HOUR || hour >= CLAIM_PAGE_OPEN_TO_HOUR) return false
   if (lastOpen > 0 && now - lastOpen < CLAIM_PAGE_OPEN_GAP_MS) return false
   if (lastSeen > 0 && now - lastSeen < CLAIM_PAGE_OPEN_GAP_MS) return false
   return true
@@ -4038,14 +4036,18 @@ async function autoClaimToday(a) {
 }
 
 // captchaCheckIn is what a check-in answers when the day's credits wait behind
-// the vendor's slider: upstream's hint, and where the page that takes the answer
-// is. magpie drops the message for this outcome (it prints its own sentence) and
-// a card action may not carry a loopback url, which is why the page opens itself.
+// the vendor's slider: upstream's hint, and what to do. magpie's check-in
+// alert strips every url, ip and host and cuts the line at 100 letters
+// (checkinReason), so a loopback address can not be put in the message: the
+// page opens in the browser instead (claimPageUrl), the message says so, and
+// when it could not open the magpie card's 「领取每日积分」 button (CLAIM_ACTION)
+// and the vendor's own app stand in. No url in the message means nothing
+// dangles after the host's scrub.
 async function captchaCheckIn(a, pageFn = claimPageUrl) {
   const page = await pageFn(() => a?.access)
-  const where = page.url
-    ? `。领取页：${page.url}（本机地址，拖一次滑块就领取）`
-    : "。领取页没有起来，去客户端领。"
+  const where = page.opened
+    ? "。领取页已在浏览器打开，拖一次滑块就领取"
+    : "。也可在 magpie 小浣熊卡片点「领取每日积分」"
   return {
     outcome: "captcha",
     message: DAILY_CLAIM_HINT + where,

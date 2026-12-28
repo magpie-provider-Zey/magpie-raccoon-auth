@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 0.1.34-local.20261229-r12 — 2026-12-29 签到要验证码回落修复：Edge 重启误判、通知文案与自动打开领取页
+
+- **静默自动领取失败原因（2026-12-29 00:00 实机）**：Edge 在全新 profile 上触发兼容层重启（重启后的命令行带 `--edge-skip-compat-layer-relaunch`），`spawn` 得到的子进程随即退出、真正的浏览器换 PID 继续监听同一调试端口（9830/9832/9551/9619 四轮都还活着）。插件把「子进程退出」当浏览器死亡，4 次重试全部误判为 `browser exited before debugging target appeared`；清理只 `taskkill` 那个已退出的 PID，留下 4 个孤儿无头 Edge 与临时 profile。
+- **修复自动领取**：隐藏浏览器启动加 `--edge-skip-compat-layer-relaunch` 与 `--disable-sync`（与 Playwright 的 Chromium/Edge 启动参数一致）；`attachTarget` 改为按调试端口判活，子进程退出后 5 秒宽限内端口有响应就继续连接；清理先经 CDP `Browser.close` 关掉端口上的浏览器、再 `taskkill` 子进程并重试删除临时 profile。
+- **通知文案不再放本机地址**：magpie 的 `checkinReason` 会删掉 URL、查询串、IP 和域名，并把原因截到 100 字，所以原来「领取页：http://127.0.0.1:3470/?k=…（本机地址，拖一次滑块就领取）」到通知里只剩「领取页：（本机地址，拖一次滑块就领取）」。`captchaCheckIn` 现在按是否真的打开了浏览器给文案：已打开写「领取页已在浏览器打开，拖一次滑块就领取」，未打开写「也可在 magpie 小浣熊卡片点「领取每日积分」」；去 URL 后 83 / 89 字，不被截断。
+- **自动打开领取页去掉 05:00–23:00 时段门**：签到回落发生在北京时间 0 点后，时段门正好挡住它；保留 6 小时间隔与 `RACCOON_CLAIM_PAGE_AUTO_OPEN` 开关。
+- 测试：新增 `browserArgs` 防重启参数、`attachTarget` 容忍已退出的子进程/快速失败 3 项；`tests/auth-claim.test.mjs` 对齐新时段与文案断言；`node --test` 162 → 165 项全过。
+
 ## 0.1.34-local.20261224-r11 — 2026-12-24 模型 id 映射排查：兜底目录对齐实机目录、报错带模型 id
 
 - **排查结论（无 OfficeAce 式映射错误）**：`MODEL_PUBLIC_IDS` 里 12 个现役目录模型的公开 id 与发上游的 `sn-` / `raccoon-` id 一一对应，没有把带版本/日期后缀的公开 id 映射回旧裸 id；5 个 `DELISTED_MODEL_IDS` 旧 id 均不在 2026-12-24 实机目录里；目录可见性由目录 `visible` 字段实时决定，没有静态不可用列表；能力位（`images` / `reasoning` / 思考档）读目录 `tags` 与 `params.raccoon_thinking`。

@@ -259,9 +259,36 @@ class CdpPage {
   }
 }
 
-function localJson(port) {
+// browserArgs is the hidden browser's command line. Edge on Windows can
+// re-launch itself into a new process and exit the one spawn returned
+// (msRelaunchNoCompatLayer), losing that pid's debugging port and handing
+// the browser to a new pid; --edge-skip-compat-layer-relaunch is what
+// Playwright passes to stop it. --disable-sync keeps a fresh profile from
+// opening Edge's sync confirmation page instead of about:blank.
+function browserArgs(o, port, profile) {
+  return [
+    "--headless=new",
+    "--remote-debugging-port=" + port,
+    "--user-data-dir=" + profile,
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-gpu",
+    "--disable-dev-shm-usage",
+    "--disable-extensions",
+    "--disable-background-networking",
+    "--disable-sync",
+    "--edge-skip-compat-layer-relaunch",
+    "--disable-blink-features=AutomationControlled",
+    "--window-size=1280,900",
+    "--lang=zh-CN",
+    "--user-agent=" + o.userAgent,
+    "about:blank",
+  ]
+}
+
+function localJson(port, path = "/json/list") {
   return new Promise((resolve, reject) => {
-    const req = httpGet({ host: "127.0.0.1", port, path: "/json/list", timeout: 2000 }, (res) => {
+    const req = httpGet({ host: "127.0.0.1", port, path, timeout: 2000 }, (res) => {
       let body = ""
       res.setEncoding("utf8")
       res.on("data", (chunk) => {
@@ -281,21 +308,89 @@ function localJson(port) {
   })
 }
 
-function attachTarget(port, isDead) {
+// attachTarget waits for the page target of the browser on port. state
+// carries what the spawned process did: spawnError, and exitedAt when it
+// exited. Edge can hand a fresh profile to a new process and exit the first
+// pid while the browser still comes up on the same port, so an exited child
+// is only taken as a dead browser once no target has answered for
+// EXIT_GRACE_MS after it went.
+const ATTACH_POLL_MS = 300
+const ATTACH_TRIES = 75
+const EXIT_GRACE_MS = 5000
+
+function attachTarget(port, state = {}) {
   return new Promise((resolve, reject) => {
     void (async () => {
-      for (let i = 0; i < 75; i++) {
-        if (isDead && isDead()) return reject(new Error("browser exited before debugging target appeared"))
+      for (let i = 0; i < ATTACH_TRIES; i++) {
+        if (state.spawnError) {
+          return reject(new Error("browser failed to start: " + (state.spawnError.message || String(state.spawnError))))
+        }
         try {
           const list = await localJson(port)
           const target = Array.isArray(list) ? list.find((x) => x.type === "page") : null
           if (target?.webSocketDebuggerUrl) return resolve(target.webSocketDebuggerUrl)
         } catch {}
-        await sleep(300)
+        if (state.exitedAt && Date.now() - state.exitedAt > EXIT_GRACE_MS) {
+          return reject(new Error("browser exited before debugging target appeared"))
+        }
+        await sleep(ATTACH_POLL_MS)
       }
       reject(new Error("browser debugging target did not appear"))
     })()
   })
+}
+
+// closeBrowser asks the browser listening on port to quit through DevTools
+// (Browser.close). When Edge re-launched itself the pid spawn returned is
+// not the browser's, so taskkill on it kills nothing and the browser keeps
+// its port and profile; Browser.close finds the browser by its port instead.
+async function closeBrowser(port) {
+  let ver = null
+  try {
+    ver = await localJson(port, "/json/version")
+  } catch {
+    return false
+  }
+  const wsUrl = ver?.webSocketDebuggerUrl
+  if (!wsUrl) return false
+  try {
+    const ws = new WebSocket(wsUrl)
+    const opened = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(false), 1500)
+      ws.addEventListener(
+        "open",
+        () => {
+          clearTimeout(timer)
+          resolve(true)
+        },
+        { once: true },
+      )
+      ws.addEventListener(
+        "error",
+        () => {
+          clearTimeout(timer)
+          resolve(false)
+        },
+        { once: true },
+      )
+    })
+    if (!opened) {
+      try {
+        ws.close()
+      } catch {}
+      return false
+    }
+    try {
+      ws.send(JSON.stringify({ id: 1, method: "Browser.close" }))
+    } catch {}
+    await sleep(350)
+    try {
+      ws.close()
+    } catch {}
+    return true
+  } catch {
+    return false
+  }
 }
 
 // ---- captcha mint -----------------------------------------------------------
@@ -318,46 +413,39 @@ export async function mintCaptchaParam(opts = {}) {
 async function mintLocked(o, browserPath, log) {
   const profile = mkdtempSync(join(tmpdir(), "raccoon-claim-captcha-"))
   const port = 9400 + Math.floor(Math.random() * 500)
-  const args = [
-    "--headless=new",
-    "--remote-debugging-port=" + port,
-    "--user-data-dir=" + profile,
-    "--no-first-run",
-    "--no-default-browser-check",
-    "--disable-gpu",
-    "--disable-dev-shm-usage",
-    "--disable-extensions",
-    "--disable-background-networking",
-    "--disable-blink-features=AutomationControlled",
-    "--window-size=1280,900",
-    "--lang=zh-CN",
-    "--user-agent=" + o.userAgent,
-    "about:blank",
-  ]
+  const args = browserArgs(o, port, profile)
   const child = spawn(browserPath, args, { stdio: "ignore", windowsHide: true })
-  let spawnError = null
+  const state = { spawnError: null, exitedAt: 0 }
   child.on("error", (e) => {
-    spawnError = e
+    state.spawnError = e
+  })
+  child.on("exit", () => {
+    if (!state.exitedAt) state.exitedAt = Date.now()
   })
   let page = null
-  const cleanup = () => {
+  const cleanup = async () => {
     try {
       page?.close()
     } catch {}
+    // Close the browser by its port first: Edge may have re-launched itself
+    // under a new pid, and child.pid alone would leave the browser, its port
+    // and its profile behind.
+    const closed = await closeBrowser(port)
+    if (closed) await sleep(250)
     try {
-      spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true })
+      if (child.pid) spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true })
     } catch {}
     try {
       child.kill()
     } catch {}
     try {
-      rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+      rmSync(profile, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 })
     } catch {}
   }
 
   const deadline = Date.now() + o.totalTimeoutMs
   try {
-    const wsUrl = await attachTarget(port, () => spawnError || child.exitCode !== null)
+    const wsUrl = await attachTarget(port, state)
     page = new CdpPage(wsUrl)
     await page.ready
     await page.send("Page.enable")
@@ -491,7 +579,7 @@ async function mintLocked(o, browserPath, log) {
     }
     throw new Error(lastError)
   } finally {
-    cleanup()
+    await cleanup()
   }
 }
 
@@ -637,4 +725,4 @@ export async function autoDailyClaim(opts) {
 }
 
 // Exposed for unit tests.
-export const _internal = { buildSetupJs, buildInitJs, FIND_SLIDER_JS, LOAD_SDK_JS }
+export const _internal = { buildSetupJs, buildInitJs, FIND_SLIDER_JS, LOAD_SDK_JS, browserArgs, attachTarget, closeBrowser }
