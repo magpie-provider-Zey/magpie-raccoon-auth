@@ -1199,6 +1199,13 @@ function findField(obj, key) {
   return { found: false, value: undefined }
 }
 
+// A non-Pro account is billed from its credit balance (积分) at each model's
+// multiplier, never free of charge. Reporting "Free" as its plan makes
+// magpie's FreePlan match the name and, under FreeExpiring/FreeCheapest
+// routing, mark the seat free ("free · costs nothing") while every call
+// still deducts credits.
+const CREDITS_PLAN = "Credits"
+
 function accountPlanOf(entitlement) {
   if (!entitlement || typeof entitlement !== "object") return { known: false, pro: false, planType: "", plan: "" }
   const officeHit = findField(entitlement, "office")
@@ -1221,7 +1228,7 @@ function accountPlanOf(entitlement) {
     findField(codeObj, "planType").value ||
     ""
   const planType = String(planTypeRaw ?? "").trim()
-  const plan = proEnable ? (planType && planType.toLowerCase() !== "none" ? planType : "Pro") : "Free"
+  const plan = proEnable ? (planType && planType.toLowerCase() !== "none" ? planType : "Pro") : CREDITS_PLAN
   return { known: true, pro: proEnable, planType, plan }
 }
 
@@ -1246,7 +1253,7 @@ function normalizeCatalogAccount(opts) {
   if (!signal) return { known: false, pro: false, planType: "", plan: "" }
   const pro = boolish(proRaw) === true
   const planType = String(planTypeRaw ?? "").trim()
-  const plan = String(planRaw ?? (pro ? (planType && planType.toLowerCase() !== "none" ? planType : "Pro") : "Free")).trim()
+  const plan = String(planRaw ?? (pro ? (planType && planType.toLowerCase() !== "none" ? planType : "Pro") : CREDITS_PLAN)).trim()
   return { known: true, pro, planType, plan }
 }
 
@@ -3269,7 +3276,7 @@ async function queryUsage(token, account = "") {
   const office = entitlement?.office ?? entitlement?.code ?? {}
   const proEnable = office?.pro_enable === true || entitlement?.code?.pro_enable === true
   const planType = office?.active_plan?.type || office?.plan_type || ""
-  const plan = !entitlement ? undefined : proEnable ? (planType && planType !== "none" ? planType : "Pro") : "Free"
+  const plan = !entitlement ? undefined : proEnable ? (planType && planType !== "none" ? planType : "Pro") : CREDITS_PLAN
   const expireAt = office?.pro_expired_time || office?.active_plan?.subscription_expired_at || null
 
   // Sum only what the vendor actually reports as granted in bills.

@@ -115,6 +115,7 @@
 ## 额度
 
 - 积分余额接口 `GET /api/web/points/v1/balance`；遇到 403 时改从 `GET /api/web/office/v3/setting_info` 读可用积分（这里读不到 `daily_points`，卡片只显示 Credits）。套餐接口读不到时不显示套餐，而不是当作 Free。
+- 非 Pro 账号的套餐名上报 `Credits`（按积分余额计费），不报 `Free`：厂商返回 `pro_enable=false`、`active_plan.type="none"`，插件以前把它写成 `Free`，magpie 的 `FreePlan` 见计划名含 free 就当成免费计划，在 `expiring`（Free quota by expiry）/ `free-cheap` 路由下给座位打 `free`，界面显示「免费 · 不花额度」，但每笔调用照常按模型倍率扣积分。模型是否免费只由目录里 `billing_effective_multiplier`（缺省用 `billing_multiplier`）为 0 决定，用在模型自己的 `free` 字段上。
 - **每日池**（`Daily pool`，`daily_points`）：每天 300 分、每份存 7 天，与其余窗口同向显示「已用 / 上限」。上限取收入账单里未过期的每日发放面值之和（当天未领取时是 6 笔 = 1,800，不是 7 笔）；账单说明不了时退回厂商规则的 2,100。按「先到期先扣」推算即将过期时间与届时作废量；用完的一笔跳过。每日池只作明细（`aside`），路由判断看旁边的聚合 Credits 窗口，Credits 也带同一个即将过期时间。
 - 收入账单从官方桌面端读取的 `GET /api/web/points/v2/bills` 读（`type=income`，按 `next_cursor` 逐页读）；`/points/v1/bills` 对 oauth 登录态一律 403，只在 v2 拒绝时才退回去读。
 - 余额比账单里未过期的发放额度略多（10% 以内）时，以这批发放期间见过的最高余额作总额；有新的发放或发放过期时重新计。余额快照默认存到 magpie 配置目录的 `raccoon-top-balance.json`，可用 `RACCOON_TOP_BALANCE_FILE` 覆盖。

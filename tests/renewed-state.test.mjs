@@ -124,6 +124,44 @@ test("usage: a clean read says renewed, so magpie's signed-out mark goes; a fail
   }
 })
 
+test("usage: a non-Pro account reports plan Credits, not Free, and plan gating stays unchanged", async () => {
+  const dir = setup()
+  const entitlement = {
+    code: 0,
+    data: {
+      office: { pro_enable: false, pro_expired_time: "2025-05-06T08:00:00+08:00", active_plan: { type: "none" } },
+      code: { pro_enable: false, active_plan: { type: "none" } },
+    },
+  }
+  globalThis.fetch = async (url) => {
+    const u = String(url)
+    if (u.includes("/points/v1/balance")) return json({ code: 0, data: { available_points: 500 } })
+    if (u.includes("/entitlement_info")) return json(entitlement)
+    if (u.includes("/points/v2/bills")) return json({ code: 0, data: { items: [], next_cursor: "" } })
+    if (u.includes("/setting_info")) return json({ code: 0, data: {} })
+    throw new Error(`unexpected ${u}`)
+  }
+  try {
+    const hooks = await RaccoonAuthPlugin({ client: {} })
+    const out = await hooks.auth.usage(async () => signIn(3600))
+    assert.equal(out.error, undefined)
+    // magpie's provider.FreePlan matches any plan name containing "free";
+    // under FreeExpiring/FreeCheapest routing that marked this paid-by-credits
+    // seat "free · costs nothing" while every call still spent credits.
+    assert.equal(out.plan, "Credits")
+    assert.equal(/free/i.test(String(out.plan)), false)
+    assert.equal(I.accountPlanOf({ office: { pro_enable: false, active_plan: { type: "none" } } }).plan, "Credits")
+    assert.equal(I.accountPlanOf({ office: { pro_enable: true } }).plan, "Pro")
+    assert.equal(I.normalizeCatalogAccount({ pro: false, planType: "none" }).plan, "Credits")
+    const acct = { known: true, pro: false, plan: "Credits", planType: "" }
+    assert.equal(I.planAllows("standard", acct), true)
+    assert.equal(I.planAllows("free", acct), true)
+    assert.equal(I.planAllows("pro", acct), false)
+  } finally {
+    restore(originalFetch, dir)
+  }
+})
+
 test("checkin: a claimed day whose credits still wait reads captcha with the credit claimed", async () => {
   const dir = setup()
   const today = I.beijingTodayKey()

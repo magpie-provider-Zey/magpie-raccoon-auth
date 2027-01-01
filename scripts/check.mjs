@@ -104,6 +104,7 @@ check("旧 claim-page 标记与新行为标记都在 index.mjs", () => {
     "function entryUnavailable",
     "function planAllows",
     "function accountPlanOf",
+    "const CREDITS_PLAN = \"Credits\"",
     "function catalogHasPlanFields",
     "function publicModelId",
     "function upstreamModelId",
@@ -117,6 +118,13 @@ check("旧 claim-page 标记与新行为标记都在 index.mjs", () => {
   ]
   const missing = markers.filter((marker) => !text.includes(marker))
   return missing.length ? `缺少标记 ${missing.join(", ")}` : ""
+})
+
+check("非 Pro 账号套餐名是 Credits，不再以 Free 兜底", () => {
+  const text = read("index.mjs")
+  if (!text.includes('const CREDITS_PLAN = "Credits"')) return "缺少 CREDITS_PLAN"
+  if (/:\s*"Free"/.test(text)) return '仍有 : "Free" 作为账号计划兜底'
+  return ""
 })
 
 check("auto-claim 的 Edge 防重启参数与 CDP 清理标记都在", () => {

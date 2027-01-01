@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 0.1.34-local.20270101-r13 — 2027-01-01 「免费 · 不花额度」误标修复：非 Pro 账号套餐名改报 Credits
+
+- **误标根因（2027-01-01 实机核对）**：`deepseek-v4.1-flash-1214` 的实机目录 `billing_multiplier=0.5`、`billing_effective_multiplier=0.45`，模型 `free=false`、`rate=0.45`，宿主缓存 `providers-state.json` 里该模型也无 `free` 字段、`list` 非零（0.15/0.6/0.003/0）。「免费 · 不花额度」不是模型 `free` 来的：宿主在 `expiring`/`free-cheap` 路由（`ByFree+ByPlan`）按 `provider.FreePlan(account.Plan)` 给座位打 `free:true`，而插件对非 Pro 账号（厂商 `pro_enable=false`、`active_plan.type="none"`）上报 `plan: "Free"`，计划名含 free 被 `FreePlan` 命中；当天路由日志里 raccoon 座位在 `free` 路由 16,823 次全是 `free:false`，只在 `expiring`（544 次）/`free-cheap`（90 次）被标 `free:true`。
+- **修复**：新增 `CREDITS_PLAN = "Credits"`，`accountPlanOf`、`normalizeCatalogAccount`、`queryUsage` 三处非 Pro 账号的默认套餐名由 `Free` 改为 `Credits`（与 Trae 积分计费账号同名），不再被 `FreePlan` 命中；模型 `free` 仍只看目录倍率有效值为 0 的模型（`sensenova-6.9-flash` 等）。
+- 测试：`tests/renewed-state.test.mjs` 新增非 Pro 账号 `usage().plan === "Credits"`、目录账号推断与 `planAllows` 过滤不变的回归用例；`node --test` 165 → 166 项全过，`node scripts/check.mjs` 输出 `CHECK_OK`。
+- 验证：实机上游 `entitlement_info` 读回 `pro_enable=false`、`active_plan.type="none"`；`node --test`、`check.mjs`、`verify -Mode Check`、`plugin off/on` 与 3426 实发在提交前核对；宿主界面「免费 · 不花额度」是否消失属未验证（需宿主重新读取插件账号计划并刷新路由页）。
+
 ## 0.1.34-local.20261229-r12 — 2026-12-29 签到要验证码回落修复：Edge 重启误判、通知文案与自动打开领取页
 
 - **静默自动领取失败原因（2026-12-29 00:00 实机）**：Edge 在全新 profile 上触发兼容层重启（重启后的命令行带 `--edge-skip-compat-layer-relaunch`），`spawn` 得到的子进程随即退出、真正的浏览器换 PID 继续监听同一调试端口（9830/9832/9551/9619 四轮都还活着）。插件把「子进程退出」当浏览器死亡，4 次重试全部误判为 `browser exited before debugging target appeared`；清理只 `taskkill` 那个已退出的 PID，留下 4 个孤儿无头 Edge 与临时 profile。
